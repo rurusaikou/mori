@@ -1,3 +1,4 @@
+import { normalizeConditions, normalizeFeedback } from '../shared/music-request.mjs'
 export const EMPTY_CONVERSATION_STATE = Object.freeze({
   activeTopic: null,
   entities: [],
@@ -22,6 +23,7 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     lastAssistantMessage: optionalText(value.lastAssistantMessage, 500) ?? fallback.lastAssistantMessage,
     unresolvedContext: value.unresolvedContext === null ? null : optionalText(value.unresolvedContext, 240) ?? fallback.unresolvedContext,
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
+    ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
   }
 }
 
@@ -31,8 +33,10 @@ function normalizePendingProposal(value, fallback) {
   if (value === null) return null
   if (!value || typeof value !== 'object' || Array.isArray(value)) return fallback ?? null
   const query = optionalText(value.query, 160)
+  let conditions
+  try { conditions = normalizeConditions(value.conditions) } catch { return fallback ?? null }
   return value.type === 'RECOMMEND' && value.status === 'AWAITING_CONFIRMATION' && query
-    ? { type: 'RECOMMEND', query, status: 'AWAITING_CONFIRMATION' }
+    ? { type: 'RECOMMEND', query, status: 'AWAITING_CONFIRMATION', ...(conditions ? { conditions } : {}) }
     : fallback ?? null
 }
 

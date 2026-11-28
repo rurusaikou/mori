@@ -13,6 +13,7 @@ export type MusicTrack = {
   isrc?: string
   title: string
   artist: string
+  album?: string
   artwork?: string
   durationMs: number
   isPlayable?: boolean

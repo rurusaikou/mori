@@ -5,7 +5,7 @@
 export function completedActionResponse(action, track) {
   if (action.type === 'music_request') {
     if (!track) return action.intent === 'SEARCH'
-      ? '我查了你的完整曲库和 Spotify，暂时没有找到这首歌。'
+      ? '这次没有找到你想听的歌曲。'
       : '这次没有找到合适且可播放的歌曲。'
     return action.intent === 'RECOMMEND'
       ? `给你选了《${track.title}》— ${track.artist}，现在开始播放。`

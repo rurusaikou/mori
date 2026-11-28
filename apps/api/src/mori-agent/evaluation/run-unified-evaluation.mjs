@@ -1,13 +1,12 @@
 import { createAgentLlm } from '../shared/agent-llm.mjs'
-import { createCapabilityLlm } from '../shared/llm.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
 import { createUnifiedMoriAgent } from '../runtime/unified-runtime.mjs'
 import { UNIFIED_CONVERSATION_CASES } from './conversation-cases.mjs'
 import { evaluateConversationCase } from './conversation-evaluator.mjs'
 
 const agent = createUnifiedMoriAgent(createAgentLlm(), {
-  actionAuthorizationLlm: createCapabilityLlm(),
-  musicSearchMode: 'none',
+  // library 模式只生成动作计划，不访问真实 Spotify；否则无法评测音乐动作。
+  musicSearchMode: 'library',
   persona: await loadMoriPersona(),
   logSource: 'debug',
 })

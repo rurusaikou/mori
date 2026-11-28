@@ -4,11 +4,13 @@
  * 输出：类型化存储读取结果，以及写入、删除操作返回的 Promise。
  */
 import { DEFAULT_API_BASE_URL, DEFAULT_PLAYBACK_HOST_URL, STORAGE_KEYS } from '../shared/constants'
-import type { ConversationMessage, ConversationState, MusicMemory, MusicPlaylist, MusicPreferenceProfile, MusicTrack, PlaybackState } from '@mori/domain'
+import type { ConversationMessage, ConversationState, MusicMemory, MusicActionExecution, MusicPlaylist, MusicPreferenceProfile, MusicTrack, PlaybackState } from '@mori/domain'
 
 export type SpotifyToken = { accessToken: string; refreshToken?: string; expiresAt: number }
 export type PresencePosition = { x: number; y: number }
-export type PendingAgentActionResult = {
+export type PendingAgentActionResult = MusicActionExecution & {
+  actionId: string
+  lifecycle: 'FINISHED'
   exchangeId: string
   runId: string
   actionResultToken: string
@@ -19,7 +21,7 @@ export type PendingAgentActionResult = {
 }
 export type StoredConversationState = { localDate: string; state: ConversationState }
 export type SpotifyLibraryCache = {
-  version: 4
+  version: 5
   playlists?: { fetchedAt: number; data: MusicPlaylist[] }
   tracks: Record<string, { fetchedAt: number; data: MusicTrack[] }>
 }
@@ -73,9 +75,9 @@ export const extensionStorage = {
   async getLibraryCache(): Promise<SpotifyLibraryCache> {
     const result = await chrome.storage.session.get(STORAGE_KEYS.libraryCache)
     const cache = result[STORAGE_KEYS.libraryCache] as SpotifyLibraryCache | undefined
-    // Cache v4 stores fully paginated playlists and tracks. Older snapshots may contain only the
-    // first 50 items, which would undercount the dynamic music-preference sample denominator.
-    return cache?.version === 4 ? cache : { version: 4, tracks: {} }
+    // Cache v5 includes album names for structured catalog matching. Invalidate only the
+    // disposable session cache; conversations and preferences remain intact.
+    return cache?.version === 5 ? cache : { version: 5, tracks: {} }
   },
   setLibraryCache: (value: SpotifyLibraryCache) => chrome.storage.session.set({ [STORAGE_KEYS.libraryCache]: value }),
   removeLibraryCache: () => chrome.storage.session.remove(STORAGE_KEYS.libraryCache),

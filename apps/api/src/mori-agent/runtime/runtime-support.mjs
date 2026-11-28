@@ -103,13 +103,14 @@ export function modelConversationContext(context, historyLimit = 4) {
 }
 
 export function completeRun(logRun, runId, started, model, tokenUsage, finalResponse, trace, action, context = null) {
-  const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage }
+  const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage, ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}) }
   // client action 只代表服务端规划结果。把它写进 completed 日志，使日志不会把
   // Agent Run 完成误读为 Spotify 已经完成播放副作用。
   capabilityStage(logRun, 'completed', {
     output: action ? { plannedResponse: finalResponse, plannedAction: action } : { finalResponse },
     latency: meta.latency,
     tokenUsage,
+    ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}),
   })
   const conversationContext = context ? {
     targetTrack: context.targetTrack ?? null,
@@ -137,6 +138,9 @@ export function clientAction(toolResult, toolName) {
     intent: toolName === 'recommend_music' ? 'RECOMMEND' : 'SEARCH',
     query: toolResult.query ?? '',
     excludeUris: toolResult.excludeUris ?? [],
+    ...(toolResult.target ? { target: toolResult.target } : {}),
+    ...(toolResult.conditions ? { conditions: toolResult.conditions } : {}),
+    ...(toolResult.preferredUris?.length ? { preferredUris: toolResult.preferredUris } : {}),
   }
 }
 

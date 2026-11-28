@@ -107,3 +107,10 @@
 - 集中 Extension/Playback Host 协议，内聚 Spotify OAuth，并拆分 Host 协议层与 SDK 设备层。
 - 按 `apps/extension`、`apps/player-host`、`apps/api`、`packages/domain` 和 `packages/contracts` 完成前后端分类。
 - Extension UI 进一步拆分为 `content`、`mori`、`player` 与 `chat` 产品模块。
+
+## MC-025 — Unified / Action / Music System
+
+- Phase 1: remove duplicate semantic authorization from Unified; validate evidence and action parameters in deterministic policy, report rejection without promising execution, retain Legacy/Graph decision paths.
+- Phase 2: add correlated action identities, terminal business outcomes and real playback observations; reject stale, duplicate or mismatched callbacks; require coordinated API + Extension upgrade.
+- Phase 3: structured catalog search, general Han text normalization, measured-feature/library ranking, track-specific feedback, recommendation evidence in subsequent context, and gated public output. Library session cache v5 adds album names.
+- Verification: standalone policy, action contract, catalog ranking and context tests executed; full graph/runtime and PostgreSQL tests require missing project dependencies; live Spotify/model acceptance has not been performed. The ignored `docs/*` files were not in the supplied archive; do not mark their synchronization as complete.

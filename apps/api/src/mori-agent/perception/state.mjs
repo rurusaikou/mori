@@ -1,3 +1,4 @@
+import { normalizeRecommendationEvidence } from '../shared/music-request.mjs'
 /**
  * 作用：校验并组装一次 Agent Run 的只读上下文，避免 Tool 自行访问产品状态。
  * 输入：userMessage、currentTrack、conversationHistory、fakeMemory、timeZone。
@@ -53,6 +54,12 @@ function conversationItem(value) {
     content: text(value.content, 'conversation content'),
     playbackTrack: optionalTrack(value.playbackTrack ?? value.track),
     discussionTrack: optionalTrack(value.discussionTrack),
+    ...(value.role === 'assistant' && value.musicAction ? { musicAction: normalizeMusicAction(value.musicAction) } : {}),
   }
 }
 function memoryItem(value, index) { object(value, `fakeMemory[${index}]`); return { id: value.id ? String(value.id) : `memory-${index + 1}`, content: text(value.content, `fakeMemory[${index}].content`), ...(value.context ? { context: String(value.context) } : {}) } }
+
+function normalizeMusicAction(value) {
+  if (!value || !['music_request','playback_control'].includes(value.type) || !['SUCCESS','NO_MATCH','EXECUTION_FAILED','TIMEOUT','CANCELLED'].includes(value.outcome)) return null
+  return { actionId: String(value.actionId ?? '').slice(0,100), type: value.type, intent: ['SEARCH','RECOMMEND'].includes(value.intent) ? value.intent : undefined, query: typeof value.query === 'string' ? value.query.slice(0,500) : undefined, command: ['PAUSE','RESUME','NEXT','PREVIOUS'].includes(value.command) ? value.command : undefined, outcome: value.outcome, selectedTrack: optionalTrack(value.selectedTrack), recommendationEvidence: normalizeRecommendationEvidence(value.recommendationEvidence) }
+}

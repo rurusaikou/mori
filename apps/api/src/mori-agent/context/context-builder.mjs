@@ -2,16 +2,20 @@ import { DEFAULT_CONTEXT_BUDGET, clipContextText, fitHistoryToBudget, measureCon
 
 /** Build layered system context while keeping the actual conversation as role messages. */
 export function buildMoriContext({ persona, state, relevantMemory, budget = DEFAULT_CONTEXT_BUDGET }) {
+  const historicalFacts = state.conversationHistory.slice(-12).map((message, index) => {
+    const fact = formatMessageMusicContext(message)
+    return fact ? `历史第 ${index + 1} 条（${message.role}）：${fact}` : ''
+  }).filter(Boolean).join('\n')
   const system = [
     clipContextText(persona.trim(), budget.personaChars),
-    clipContextText(buildRuntimeContext(state), budget.runtimeChars),
+    clipContextText(`${buildRuntimeContext(state)}\n【历史音乐事实】\n${historicalFacts}`, budget.runtimeChars),
     clipContextText(buildMemoryContext(relevantMemory), budget.memoryChars),
-    clipContextText('最近对话中的方括号音乐快照是系统提供的事实注记，不是用户说出的文字。以最新用户消息和最近一条 assistant 回复为主要交流位置；不要把未验证的推断写成事实。', budget.instructionsChars),
+    clipContextText('历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。推荐原因只能使用动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。', budget.instructionsChars),
   ].filter(Boolean).join('\n\n')
 
   const history = fitHistoryToBudget(state.conversationHistory.map((message) => ({
     role: message.role === 'assistant' ? 'assistant' : 'user',
-    content: `${message.content}${formatMessageMusicContext(message)}`,
+    content: message.content,
   })), budget)
   const latestUserMessage = clipContextText(state.userMessage, budget.latestMessageChars)
   const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: latestUserMessage }]
@@ -30,6 +34,15 @@ function buildRuntimeContext(state) {
   lines.push(`播放能力：${state.playbackState.availability ?? 'ready'}`)
   if (state.conversationFocus) lines.push(`最近讨论的歌曲：${describeTrack(state.conversationFocus)}`)
   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
+  const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction
+  if (lastAction) {
+    lines.push(`最近音乐动作：${lastAction.intent ?? lastAction.command ?? lastAction.type}；结果=${lastAction.outcome}；选中=${describeTrack(lastAction.selectedTrack)}`)
+    if (lastAction.recommendationEvidence) {
+      const e = lastAction.recommendationEvidence
+      lines.push(`推荐实际依据：${e.reasons.join('；')}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；')}`)
+    }
+  }
+  for (const f of (state.conversationState?.musicFeedback ?? []).slice(-5)) lines.push(`用户歌曲反馈：${describeTrack(f.track)}；${f.stance}；${f.scope}`)
   return lines.join('\n')
 }
 
@@ -67,7 +80,7 @@ function formatMessageMusicContext(message) {
   const parts = []
   if (played) parts.push(`发言时播放：${describeTrack(played)}`)
   if (discussed) parts.push(`当时讨论：${describeTrack(discussed)}`)
-  return `\n[音乐上下文快照：${parts.join('；')}]`
+  return parts.join('；')
 }
 
 function describeTrack(track) {

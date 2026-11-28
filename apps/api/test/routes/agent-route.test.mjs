@@ -21,6 +21,8 @@ test('archives a client action as pending and replaces it with the confirmed fin
   assert.equal(initial.status, 200)
   assert.match(initial.body.exchangeId, /^[0-9a-f-]{36}$/u)
   assert.match(initial.body.actionResultToken, /^[0-9a-f-]{36}$/u)
+  assert.match(initial.body.action.actionId, /^[0-9a-f-]{36}$/u)
+  assert.equal(initial.body.action.lifecycle, 'DISPATCHED')
   assert.equal(writes.find((item) => item.role === 'assistant').status, 'pending')
   assert.equal(writes.find((item) => item.role === 'assistant').content, '正在切换。')
 
@@ -36,12 +38,16 @@ test('archives a client action as pending and replaces it with the confirmed fin
     exchangeId: initial.body.exchangeId,
     runId: 'run-1',
     actionResultToken: initial.body.actionResultToken,
+    actionId: initial.body.action.actionId, lifecycle: 'FINISHED', outcome: 'SUCCESS', selectedTrack: null,
+    observedPlayback: { track: { uri: 'spotify:track:b', title: 'B', artist: '歌手 B' }, isPlaying: true, observedAt: Date.now() },
     finalResponse: '切到下一首。',
     status: 'COMPLETED',
     currentTrack: { uri: 'spotify:track:b', title: 'B', artist: '歌手 B' },
     timeZone: 'Asia/Tokyo',
   })
   assert.equal(confirmed.status, 200)
+  const duplicate = await call(route, '/agent/action-result', { exchangeId: initial.body.exchangeId, actionResultToken: initial.body.actionResultToken, actionId: initial.body.action.actionId, runId: 'run-1' })
+  assert.equal(duplicate.status, 400)
   const final = writes.at(-1)
   assert.equal(final.exchangeId, initial.body.exchangeId)
   assert.equal(final.role, 'assistant')
@@ -51,7 +57,7 @@ test('archives a client action as pending and replaces it with the confirmed fin
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(processed.length, 1)
   assert.equal(processed[0].assistantMessage.content, '切到下一首。')
-  assert.equal(processed[0].input.currentTrack.uri, 'spotify:track:b')
+  assert.equal(processed[0].input.currentTrack.uri, 'spotify:track:a')
   const actionResultLog = recentCapabilityLogs().findLast((entry) => entry.runId === 'run-1' && entry.stage === 'agent_action_result_received')
   assert.equal(actionResultLog.promptVersion, 'mori-agent-v1.1')
   assert.equal(actionResultLog.model, 'decision-model')

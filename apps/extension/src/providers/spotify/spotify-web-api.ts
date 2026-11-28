@@ -17,12 +17,12 @@ type SpotifyPlayback = {
     duration_ms: number
     external_ids?: { isrc?: string }
     artists?: { name: string }[]
-    album?: { images?: { url: string }[] }
+    album?: { name?: string; images?: { url: string }[] }
   }
 }
 
 type SpotifyDevice = { id: string | null; is_active: boolean; is_restricted: boolean; name: string }
-type SpotifyPlaylistTrack = { uri: string; name: string; duration_ms: number; is_local?: boolean; is_playable?: boolean; restrictions?: { reason?: string }; external_ids?: { isrc?: string }; artists?: Array<{ name: string }>; album?: { images?: Array<{ url: string }> } }
+type SpotifyPlaylistTrack = { uri: string; name: string; duration_ms: number; is_local?: boolean; is_playable?: boolean; restrictions?: { reason?: string }; external_ids?: { isrc?: string }; artists?: Array<{ name: string }>; album?: { name?: string; images?: Array<{ url: string }> } }
 
 export const LIKED_TRACKS_ID = 'mori-liked-tracks'
 
@@ -131,6 +131,7 @@ export async function getPlaylistTracks(playlistId: string): Promise<MusicTrack[
         isrc: track.external_ids?.isrc,
         title: track.name.trim(),
         artist,
+        album: track.album?.name,
         artwork: track.album?.images?.[0]?.url,
         durationMs: track.duration_ms,
         isPlayable: !track.is_local && track.is_playable !== false && !track.restrictions,
@@ -152,6 +153,7 @@ export async function searchTracks(query: string, limit = 10): Promise<MusicTrac
       isrc: track.external_ids?.isrc,
       title: track.name.trim(),
       artist: track.artists?.map((artist) => artist.name.trim()).filter(Boolean).join('、') ?? '',
+      album: track.album?.name,
       artwork: track.album?.images?.[0]?.url,
       durationMs: track.duration_ms,
       isPlayable: true,

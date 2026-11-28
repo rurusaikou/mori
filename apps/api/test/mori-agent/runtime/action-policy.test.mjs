@@ -1,0 +1,47 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { validateMusicActionPolicy, rejectedMusicActionResponse } from '../../../src/mori-agent/runtime/action-policy.mjs'
+
+const state = { userMessage: '换到刚才那首', currentTrack: { uri: 'spotify:track:a' }, playbackState: { status: 'playing', availability: 'ready', currentTrack: { uri: 'spotify:track:a' } } }
+const control = (command, authorizationQuote = state.userMessage) => ({ name: 'playback_control', arguments: { command, authorizationQuote } })
+const recommendation = (args = {}) => ({ name: 'recommend_music', arguments: { query: '', authorizationQuote: state.userMessage, excludeCurrentTrack: true, authorizationSource: 'CURRENT_TURN', ...args } })
+
+test('policy uses the one semantic decision; no regex mapping of the phrase to a command', () => {
+  for (const command of ['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS']) {
+    const result = validateMusicActionPolicy(control(command), state)
+    assert.equal(result.status, 'AUTHORIZED')
+    assert.deepEqual(result.parameters, { command })
+  }
+})
+test('policy rejects missing, stale or hallucinated evidence and invalid schemas', () => {
+  for (const quote of ['', '历史原文', null, '   ']) assert.equal(validateMusicActionPolicy(control('PAUSE', quote), state).code, 'INVALID_EVIDENCE')
+  assert.equal(validateMusicActionPolicy(control('SHUTDOWN'), state).status, 'REJECTED')
+  assert.equal(validateMusicActionPolicy({ ...control('PAUSE'), arguments: { ...control('PAUSE').arguments, query: 'x' } }, state).status, 'REJECTED')
+  assert.equal(validateMusicActionPolicy(control('PAUSE'), state, { enabled: false }).code, 'TOOL_DISABLED')
+})
+test('policy rejects unavailable authorization and missing playback target; recoverable device states stay delegated', () => {
+  for (const availability of ['needs-auth', 'needs-premium']) assert.equal(validateMusicActionPolicy(control('PAUSE'), { ...state, playbackState: { ...state.playbackState, availability } }).code, 'PLAYBACK_UNAVAILABLE')
+  assert.equal(validateMusicActionPolicy(control('PAUSE'), { ...state, currentTrack: null, playbackState: { status: 'none', currentTrack: null } }).code, 'NO_CURRENT_TRACK')
+  assert.equal(validateMusicActionPolicy(control('PAUSE'), { ...state, playbackState: { ...state.playbackState, availability: 'needs-device' } }).status, 'AUTHORIZED')
+})
+test('recommendation preserves exclusions from the actual state and not arbitrary model URIs', () => {
+  assert.deepEqual(validateMusicActionPolicy(recommendation(), state).parameters, { query: '', excludeUris: ['spotify:track:a'] })
+  assert.equal(validateMusicActionPolicy(recommendation({ excludeUris: ['spotify:track:invented'] }), state).status, 'REJECTED')
+})
+test('accepted proposal must still exist and preserves its original query', () => {
+  const call = recommendation({ authorizationSource: 'ACCEPTED_PROPOSAL', query: '模型另造的条件', authorizationQuote: '行' })
+  const input = { ...state, userMessage: '行' }
+  assert.equal(validateMusicActionPolicy(call, input).code, 'PROPOSAL_EXPIRED')
+  const result = validateMusicActionPolicy(call, { ...input, conversationState: { pendingProposal: { type: 'RECOMMEND', status: 'AWAITING_CONFIRMATION', query: '轻快' } } })
+  assert.equal(result.status, 'AUTHORIZED')
+  assert.equal(result.parameters.query, '轻快')
+})
+test('search requires a non-empty target and cannot accept a recommendation proposal', () => {
+  const call = { name: 'search_music', arguments: { query: '', authorizationQuote: state.userMessage, excludeCurrentTrack: false } }
+  assert.equal(validateMusicActionPolicy(call, state).code, 'MISSING_QUERY')
+  assert.equal(validateMusicActionPolicy({ ...call, arguments: { ...call.arguments, query: '歌手', authorizationSource: 'ACCEPTED_PROPOSAL' } }, state).status, 'REJECTED')
+})
+test('rejected response is not an execution promise', () => {
+  assert.match(rejectedMusicActionResponse('INVALID_EVIDENCE'), /没有发出音乐操作/)
+  assert.match(rejectedMusicActionResponse('PLAYBACK_UNAVAILABLE'), /不能播放/)
+})

@@ -1,4 +1,39 @@
-import type { MusicTrack } from './music'
+import type { MusicTrack, PlaybackState } from './music'
+
+export type MusicSearchTarget = { title: string | null; artist: string | null; album: string | null; version: string | null }
+export type MusicFeatureTargets = { bpm: number | null; energy: number | null; danceability: number | null; valence: number | null; acousticness: number | null; instrumentalness: number | null }
+export type MusicRecommendationConditions = { target: MusicSearchTarget | null; features: MusicFeatureTargets | null }
+export type MusicFeedback = { track: Pick<MusicTrack, 'uri' | 'title' | 'artist'>; stance: 'LIKE' | 'DISLIKE' | 'SKIP'; scope: 'SESSION' | 'LONG_TERM'; evidence: string; recordedAt: number }
+export type RecommendationEvidence = {
+  method: 'LIBRARY_RANKING' | 'CATALOG_RANKING'
+  source: 'user_library' | 'spotify_search'
+  candidateCount: number
+  reasons: string[]
+  missingFeatures: string[]
+  matchedFeatures: Array<{ feature: string; actual: number; target: number; source: 'REQUEST' | 'USER_PROFILE' }>
+}
+export type MusicActionSummary = {
+  actionId: string
+  type: 'music_request' | 'playback_control'
+  intent?: 'SEARCH' | 'RECOMMEND'
+  query?: string
+  command?: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'
+  outcome: ActionOutcome
+  selectedTrack: Pick<MusicTrack, 'uri' | 'title' | 'artist'> | null
+  recommendationEvidence?: RecommendationEvidence | null
+}
+
+export type ActionOutcome = 'SUCCESS' | 'NO_MATCH' | 'EXECUTION_FAILED' | 'TIMEOUT' | 'CANCELLED'
+export type ObservedPlayback = Pick<PlaybackState, 'track' | 'isPlaying' | 'availability'> & { observedAt: number }
+export type MusicActionExecution = {
+  outcome: ActionOutcome
+  selectedTrack: MusicTrack | null
+  observedPlayback: ObservedPlayback | null
+  observedBefore?: ObservedPlayback | null
+  errorCode?: string
+  recommendationEvidence?: RecommendationEvidence | null
+}
+
 
 export type ConversationMessage = {
   id: string
@@ -12,6 +47,8 @@ export type ConversationMessage = {
   discussionTrack?: MusicTrack | null
   /** v0.7 旧缓存兼容字段；新消息不再写入。 */
   track?: MusicTrack | null
+  /** Structured action facts belong to the assistant turn, not its prose. */
+  musicAction?: MusicActionSummary
 }
 
 export type ConversationEntity = { id: string; label: string; kind: 'PERSON' | 'PLACE' | 'OBJECT' | 'OTHER' }
@@ -20,6 +57,7 @@ export type PendingMusicProposal = {
   type: 'RECOMMEND'
   query: string
   status: 'AWAITING_CONFIRMATION'
+  conditions?: MusicRecommendationConditions
 }
 export type ConversationState = {
   activeTopic: string | null
@@ -30,6 +68,7 @@ export type ConversationState = {
   unresolvedContext: string | null
   /** Mori 明确提出、尚未被用户接受或拒绝的音乐建议。 */
   pendingProposal: PendingMusicProposal | null
+  musicFeedback?: MusicFeedback[]
 }
 
 export const EMPTY_CONVERSATION_STATE: ConversationState = {

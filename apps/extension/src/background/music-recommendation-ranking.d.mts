@@ -1,0 +1,4 @@
+import type { MusicTrack, MusicSearchTarget, MusicRecommendationConditions, MusicPreferenceProfile, MusicFeatures, RecommendationEvidence } from '@mori/domain'
+export function eligibleTracks(tracks: MusicTrack[], excluded?: string[]): MusicTrack[]
+export function resolveSearchCandidates(input: { library: MusicTrack[]; search: (query: string) => Promise<MusicTrack[]>; query: string; target?: MusicSearchTarget | null; excluded?: string[] }): Promise<MusicTrack[]>
+export function rankRecommendations(input: { candidates: MusicTrack[]; library: MusicTrack[]; featuresByIsrc?: Record<string, MusicFeatures>; profile?: MusicPreferenceProfile | null; conditions?: MusicRecommendationConditions | null; excluded?: string[]; preferred?: string[] }): Array<{ track: MusicTrack; score: number; evidence: RecommendationEvidence }>

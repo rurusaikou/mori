@@ -83,6 +83,7 @@ export class SpotifyMusicProvider implements MusicProvider {
         isrc: remote.item.external_ids?.isrc,
         title: remote.item.name,
         artist: remote.item.artists?.map((artist) => artist.name).join('、') || '',
+        album: remote.item.album?.name,
         artwork: remote.item.album?.images?.[0]?.url,
         durationMs: remote.item.duration_ms,
       },

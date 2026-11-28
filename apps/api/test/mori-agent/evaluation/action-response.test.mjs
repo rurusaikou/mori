@@ -11,5 +11,5 @@ test('P2 confirmed playback responses use real facts and Mori natural voice', ()
 })
 
 test('exact search failure never claims another track was selected', () => {
-  assert.match(completedActionResponse({ type: 'music_request', intent: 'SEARCH' }, null), /没有找到这首歌/)
+  assert.match(completedActionResponse({ type: 'music_request', intent: 'SEARCH' }, null), /没有找到你想听的歌曲/)
 })

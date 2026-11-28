@@ -168,6 +168,16 @@ export class MusicController {
     }
   }
 
+  /** Action result observation; unknown on provider failure. Do not fabricate a snapshot from a plan. */
+  async observePlayback() {
+    try {
+      const state = await this.provider.getPlaybackState()
+      this.#pendingTrackUri = null
+      await this.replace(state)
+      return { track: state.track, isPlaying: state.isPlaying, availability: state.availability, observedAt: Date.now() }
+    } catch { return null }
+  }
+
   async confirmPlayback(uri: string, timeoutMs = 6_000) {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
@@ -204,14 +214,14 @@ export class MusicController {
   async confirmTrackChanged(previousUri: string | null, timeoutMs = 6_000) {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
-      if (this.#state.track?.uri && this.#state.track.uri !== previousUri) return true
+      if (!this.#pendingTrackUri && this.#state.track?.uri && this.#state.track.uri !== previousUri) return true
       try {
         const state = await this.provider.getPlaybackState()
         if (state.track?.uri && state.track.uri !== previousUri) { await this.replace(state); return true }
       } catch { /* SDK 事件仍可能完成确认。 */ }
       await new Promise((resolve) => setTimeout(resolve, 400))
     }
-    return Boolean(this.#state.track?.uri && this.#state.track.uri !== previousUri)
+    return Boolean(!this.#pendingTrackUri && this.#state.track?.uri && this.#state.track.uri !== previousUri)
   }
 
   async handleHostEvent(event: PlaybackHostEvent) {

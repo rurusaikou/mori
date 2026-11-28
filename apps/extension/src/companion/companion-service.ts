@@ -3,7 +3,7 @@
  * 输入：用户文本、当前 PlaybackState，以及 ExtensionStorage 中的历史数据。
  * 输出：更新后的 ConversationMessage 或 MusicMemory 列表，并写入本地存储。
  */
-import { EMPTY_CONVERSATION_STATE, type ConversationMessage, type ConversationState, type MusicMemory, type MusicMomentInput, type MusicTrack, type PlaybackState } from '@mori/domain'
+import { EMPTY_CONVERSATION_STATE, type ConversationMessage, type ConversationState, type MusicMemory, type MusicActionExecution, type MusicSearchTarget, type MusicRecommendationConditions, type MusicMomentInput, type MusicTrack, type PlaybackState } from '@mori/domain'
 import { extensionStorage } from '../storage/extension-storage'
 import type { PendingAgentActionResult } from '../storage/extension-storage'
 import { syncMoment } from './memory-client'
@@ -23,15 +23,17 @@ export async function getCompanionData() {
   // 没有 createdAt 的旧版消息无法可靠判断日期，因此升级后也按历史消息清理。
   if (messages.length !== storedMessages.length) await extensionStorage.setConversation(messages)
   const localDate = localDateKey(now)
-  const conversationState = storedState?.localDate === localDate ? storedState.state : EMPTY_CONVERSATION_STATE
-  if (storedState && storedState.localDate !== localDate) await extensionStorage.setConversationState({ localDate, state: EMPTY_CONVERSATION_STATE })
+  const retainedFeedback = (storedState?.state.musicFeedback ?? []).filter((feedback) => feedback.scope === 'LONG_TERM').slice(-40)
+  const newDayState = { ...EMPTY_CONVERSATION_STATE, ...(retainedFeedback.length ? { musicFeedback: retainedFeedback } : {}) }
+  const conversationState = storedState?.localDate === localDate ? storedState.state : newDayState
+  if (storedState && storedState.localDate !== localDate) await extensionStorage.setConversationState({ localDate, state: newDayState })
   return { messages: messages.length ? messages : [greeting(now)], memories, conversationState, localDate }
 }
 
 export async function sendCompanionMessage(
   text: string,
   playback: PlaybackState,
-  executeAction?: (request: AgentClientAction) => Promise<MusicTrack | null>,
+  executeAction?: (request: AgentClientAction) => Promise<MusicActionExecution>,
   onUserStored?: (messages: ConversationMessage[]) => Promise<void>,
   requestId?: string,
   onStreamEvent?: (event: AgentStreamEvent) => void,
@@ -50,47 +52,33 @@ export async function sendCompanionMessage(
   const agentResult = await requestAgentReply(value, playback, messages, memories, conversationState, requestId, onStreamEvent)
   let reply = agentResult.reply
   let replyTrack = playback.track
-  let actionStatus: 'COMPLETED' | 'FAILED' | null = null
-  let switchedTrack = false
-  if (agentResult.action?.type === 'music_request') {
-    if (!executeAction) { reply = '这次还不能执行音乐请求。'; actionStatus = 'FAILED' }
-    else {
-      try {
-        const track = await executeAction(agentResult.action) as MusicTrack | null
-        actionStatus = 'COMPLETED'
-        if (track) {
-          replyTrack = track
-        }
-        reply = completedActionResponse(agentResult.action, track)
-      }
-      catch (error) {
-        actionStatus = 'FAILED'
-        logError('conversation', 'agent_music_action_failed', error, { requestId: requestId ?? null, exchangeId: agentResult.exchangeId ?? null, agentRunId: agentResult.action.agentRunId ?? null, intent: agentResult.action.intent, query: agentResult.action.query })
-        reply = '我找到了候选歌曲，但这次没能启动播放。请检查 Spotify 设备后再试一次。'
-      }
+  let execution: MusicActionExecution | null = null
+  if (agentResult.action) {
+    try {
+      if (!executeAction) throw new Error('客户端未提供动作执行能力')
+      if (Date.now() >= (agentResult.action.executeBefore ?? 0)) {
+        execution = { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: null, errorCode: 'ACTION_EXPIRED' }
+      } else execution = await executeAction(agentResult.action)
+    } catch (error) {
+      execution = { outcome: 'EXECUTION_FAILED', selectedTrack: null, observedPlayback: null, errorCode: 'CLIENT_EXECUTION_FAILED' }
+      logError('conversation', 'agent_action_execution_failed', error, { requestId: requestId ?? null, actionId: agentResult.action.actionId ?? null })
     }
-  } else if (agentResult.action?.type === 'playback_control') {
-    if (!executeAction) { reply = '这次还不能控制播放。'; actionStatus = 'FAILED' }
-    else {
-      try {
-        const confirmedTrack = await executeAction(agentResult.action)
-        if (confirmedTrack) replyTrack = confirmedTrack
-        switchedTrack = ['NEXT', 'PREVIOUS'].includes(agentResult.action.command)
-        actionStatus = 'COMPLETED'
-        reply = completedActionResponse(agentResult.action, confirmedTrack)
-      } catch (error) {
-        actionStatus = 'FAILED'
-        logError('conversation', 'agent_playback_control_failed', error, { requestId: requestId ?? null, exchangeId: agentResult.exchangeId ?? null, agentRunId: agentResult.action.agentRunId ?? null, command: agentResult.action.command })
-        reply = '这次没能完成播放控制，请检查 Spotify 设备后再试一次。'
-      }
-    }
+    // 缺少新观察时保留 unknown，而不是将请求前的歌曲伪装成本轮已确认结果。
+    replyTrack = execution.observedPlayback?.track ?? null
+    reply = execution.outcome === 'SUCCESS' || execution.outcome === 'NO_MATCH'
+      ? completedActionResponse(agentResult.action, execution.outcome === 'SUCCESS' ? replyTrack : null)
+      : execution.outcome === 'TIMEOUT' ? '这次没有确认音乐操作的结果，先看看播放器的实际状态吧。'
+        : execution.outcome === 'CANCELLED' ? '这次音乐操作取消了。'
+          : '这次没能完成音乐操作，你可以检查一下 Spotify 的连接和播放状态。'
+    logInfo('conversation', 'agent_action_execution_result', { actionId: agentResult.action.actionId ?? null, agentRunId: agentResult.action.agentRunId ?? null, outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, errorCode: execution.errorCode ?? null })
   }
-  // NEXT/PREVIOUS 成功后，真实讨论对象必须切换到确认后的新曲；否则下一轮“这首歌”
-  // 会被 conversationFocus 错误地解析回动作前的歌曲。
-  const discussionTrack = switchedTrack && actionStatus === 'COMPLETED'
-    ? replyTrack
-    : agentResult.conversationContext?.targetTrack ?? (agentResult.action && replyTrack ? replyTrack : null)
+  const changedMusic = execution?.outcome === 'SUCCESS' && agentResult.action && (agentResult.action.type === 'music_request' || ['NEXT', 'PREVIOUS'].includes(agentResult.action.command))
+  const discussionTrack = changedMusic ? replyTrack : agentResult.conversationContext?.targetTrack ?? null
   const moriMessage: ConversationMessage = { id: crypto.randomUUID(), role: 'mori', text: reply, createdAt: new Date().toISOString(), playbackTrack: replyTrack, discussionTrack }
+  if (execution && agentResult.action?.actionId) {
+    const action = agentResult.action
+    moriMessage.musicAction = { actionId: action.actionId!, type: action.type, ...(action.type === 'music_request' ? { intent: action.intent, query: action.query } : { command: action.command }), outcome: execution.outcome, selectedTrack: execution.selectedTrack, recommendationEvidence: execution.recommendationEvidence }
+  }
   // Bound local history so long-lived profiles do not grow chrome.storage indefinitely before a
   // server-side conversation store exists.
   const next = [...messagesWithUser, moriMessage].slice(-100)
@@ -101,14 +89,17 @@ export async function sendCompanionMessage(
     lastAssistantMessage: reply,
   }
   await extensionStorage.setConversationState({ localDate, state: nextConversationState })
-  if (agentResult.action && agentResult.exchangeId && actionStatus) {
+  if (agentResult.action?.actionId && agentResult.exchangeId && execution) {
     await reportAgentActionResult({
       exchangeId: agentResult.exchangeId,
       runId: agentResult.action.agentRunId ?? '',
       actionResultToken: agentResult.actionResultToken ?? '',
       finalResponse: reply,
-      status: actionStatus,
-      currentTrack: replyTrack,
+      actionId: agentResult.action.actionId,
+      lifecycle: 'FINISHED',
+      ...execution,
+      status: execution.outcome === 'SUCCESS' ? 'COMPLETED' : 'FAILED',
+      currentTrack: execution.observedPlayback?.track ?? null,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     })
   }
@@ -173,6 +164,7 @@ async function requestAgentReply(
             content: message.text.trim(),
             playbackTrack: compactTrack(message.playbackTrack ?? message.track),
             discussionTrack: compactTrack(message.discussionTrack),
+            ...(message.musicAction ? { musicAction: message.musicAction } : {}),
           })),
         conversationFocus: compactTrack([...messages].reverse().find((message) => message.role === 'mori')?.discussionTrack),
         conversationState,
@@ -202,6 +194,7 @@ async function requestAgentReply(
       result = await readAgentEventStream(response, onStreamEvent)
     } else result = await response.json() as AgentRunResponse
     if (!response.ok || !result.success || !result.finalResponse?.trim()) throw new Error(result.error || `Agent HTTP ${response.status}`)
+    if (result.action && (!result.action.actionId || !result.actionResultToken || !result.exchangeId || !result.meta?.runId || !Number.isFinite(result.action.executeBefore))) throw new Error('Agent Action Contract 不完整，请同步升级 API 与 Extension')
     logInfo('conversation', 'agent_http_request_completed', { requestId: requestId ?? null, exchangeId: result.exchangeId ?? null, agentRunId: result.meta?.runId ?? null, httpStatus: response.status, actionType: result.action?.type ?? 'direct_response' })
     return {
       reply: result.finalResponse.trim(),
@@ -295,18 +288,24 @@ async function sendAgentActionResult(input: PendingAgentActionResult) {
 }
 
 function compactTrack(track: MusicTrack | null | undefined) {
-  return track ? { uri: track.uri, isrc: track.isrc, title: track.title, artist: track.artist } : null
+  return track ? { uri: track.uri, isrc: track.isrc, title: track.title, artist: track.artist, album: track.album } : null
 }
 
-type MusicRequestAction = {
+export type MusicRequestAction = {
   type: 'music_request'
+  actionId?: string
+  expiresAt?: number
+  executeBefore?: number
   intent: 'SEARCH' | 'RECOMMEND'
   query: string
   excludeUris: string[]
+  target?: MusicSearchTarget
+  conditions?: MusicRecommendationConditions
+  preferredUris?: string[]
   agentRunId?: string
   promptVersion?: string
 }
-type PlaybackControlAction = { type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string }
+type PlaybackControlAction = { actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string }
 type AgentClientAction = MusicRequestAction | PlaybackControlAction
 type AgentRunResponse = {
   success?: boolean

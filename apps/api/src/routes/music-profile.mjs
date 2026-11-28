@@ -24,3 +24,15 @@ export function createMusicProfileRoute(analyzeMusicProfile) {
     }
   }
 }
+
+/** Read cached, measured features; never trigger MeloData from a recommendation request. */
+export function createCachedMusicFeaturesRoute(featureStore) {
+  return async (request, response) => {
+    try {
+      const body = await readRequestJson(request)
+      if (!Array.isArray(body?.isrcs) || body.isrcs.length > 1000 || body.isrcs.some((v) => typeof v !== 'string' || !/^[A-Z0-9]{12}$/.test(v))) return json(request, response, 400, { error: 'Invalid ISRC list' })
+      const features = Object.fromEntries([...new Set(body.isrcs)].flatMap((isrc) => { const value = featureStore.get(isrc); return value ? [[isrc, value]] : [] }))
+      json(request, response, 200, { features })
+    } catch (error) { json(request, response, error?.statusCode ?? (error instanceof SyntaxError ? 400 : 500), { error: 'Unable to read cached features' }) }
+  }
+}

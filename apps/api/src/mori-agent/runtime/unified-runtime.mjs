@@ -5,13 +5,14 @@
  */
 import { randomUUID } from 'node:crypto'
 import { END, START, StateGraph, Annotation } from '@langchain/langgraph'
-import { agentStep, validateDecisionForUnderstanding } from '../shared/agent-types.mjs'
+import { agentStep } from '../shared/agent-types.mjs'
 import { capabilityStage } from '../shared/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION } from '../expression/prompts.mjs'
 import { playbackFactIssue, safePlaybackFallback } from '../expression/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
-import { understandConversation } from '../perception/conversation-understanding.mjs'
+import { isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionResponse } from './action-policy.mjs'
+import { targetSchema, conditionsSchema, normalizeConditions, recordFeedback } from '../shared/music-request.mjs'
 import { createAgentState } from '../perception/state.mjs'
 import { clientAction, completeRun, createRuntimeTools, prepareRelevantMemory, safeToolResponse, validateRuntimeOptions } from './runtime-support.mjs'
 
@@ -29,12 +30,12 @@ const TOOL_PARAMETERS = {
   get_music_context: { type: 'object', properties: {}, required: [], additionalProperties: false },
   get_track_insight: { type: 'object', properties: {}, required: [], additionalProperties: false },
   search_music: {
-    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' } },
-    required: ['query', 'authorizationQuote', 'excludeCurrentTrack'], additionalProperties: false,
+    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
+    required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'target'], additionalProperties: false,
   },
   recommend_music: {
-    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' } },
-    required: ['query', 'authorizationQuote', 'excludeCurrentTrack'], additionalProperties: false,
+    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema },
+    required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'authorizationSource', 'conditions'], additionalProperties: false,
   },
   playback_control: {
     type: 'object', properties: {
@@ -42,14 +43,15 @@ const TOOL_PARAMETERS = {
       authorizationQuote: { type: 'string' },
     }, required: ['command', 'authorizationQuote'], additionalProperties: false,
   },
+  record_music_feedback: { type: 'object', properties: { reference: { type: 'string', enum: ['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'] }, stance: { type: 'string', enum: ['LIKE','DISLIKE','SKIP'] }, scope: { type: 'string', enum: ['SESSION','LONG_TERM'] }, authorizationQuote: { type: 'string' } }, required: ['reference','stance','scope','authorizationQuote'], additionalProperties: false },
   propose_music: {
     type: 'object', properties: {
-      query: { type: 'string' }, response: { type: 'string' },
-    }, required: ['query', 'response'], additionalProperties: false,
+      query: { type: 'string' }, response: { type: 'string' }, conditions: conditionsSchema,
+    }, required: ['query', 'response', 'conditions'], additionalProperties: false,
   },
 }
 
-const TOOL_LIMIT = '本轮最多执行一个 Tool。播放控制、搜索和推荐必须由当前用户消息明确授权；动作工具的 authorizationQuote 必须逐字引用当前用户消息中的连续片段，不能改写或引用历史。excludeCurrentTrack 仅按用户本轮表达设置。读取音乐/记忆信息不能触发播放或其他副作用。当用户没有请求听歌，但你想主动建议一类音乐并等待用户确认时，使用 propose_music；response 是当场对用户说的自然问句，该 Tool 不会播放音乐。'
+const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 负责判断当前轮的语义授权：明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或含糊表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。没有听歌请求但想建议音乐时，使用不执行播放的 propose_music；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。'
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -81,9 +83,9 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
       } catch (cause) {
         const error = cause instanceof Error ? cause.message : String(cause)
         const trace = [...(latest.trace ?? []), agentStep(runId, 'ERROR', { error })]
-        const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model: logRun.model, latency: Date.now() - started }
+        const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model: logRun.model, latency: Date.now() - started, modelCalls: logRun.modelCalls ?? 0 }
         capabilityStage(logRun, 'agent_error', { error })
-        capabilityStage(logRun, 'failed', { input, latency: meta.latency, error })
+        capabilityStage(logRun, 'failed', { input, latency: meta.latency, error, modelCalls: meta.modelCalls })
         return { success: false, error, trace, meta }
       }
     },
@@ -127,6 +129,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         parameters: TOOL_PARAMETERS[tool.name],
       }))
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
+      toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
       const built = buildMoriContext({ persona, state: agentState, relevantMemory })
       const messages = [
         { role: 'system', content: `${built.system}\n\n${TOOL_LIMIT}` },
@@ -150,25 +153,25 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
     },
 
     async agent(state) {
+      logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
       const request = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', signal }
+      // Buffer the provisional text until the action decision and output boundary are known.
+      const chunks = []
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
         ? await agentLlm.stream(request, (event) => {
-          if (event.type === 'text_delta') onStreamEvent({ type: 'delta', text: event.delta })
+          if (event.type === 'text_delta') chunks.push(event.delta)
         })
         : await agentLlm(request)
       logRun.model = response.model
       const firstResponse = normalizeResponse(response)
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
-      const directResponse = playbackIssue ? safePlaybackFallback(playbackIssue) : firstResponse.content
-      if (playbackIssue && onStreamEvent) {
-        onStreamEvent({ type: 'reset' })
-        onStreamEvent({ type: 'delta', text: directResponse })
-      }
+      const directResponse = safePublicReply(playbackIssue ? safePlaybackFallback(playbackIssue) : firstResponse.content)
+      if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, chunks, directResponse)
       capabilityStage(logRun, 'agent_unified_model_response', {
         contentLength: firstResponse.content.length,
         toolCalls: firstResponse.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args })),
         playbackFactIssue: playbackIssue,
-        tokenUsage: response.tokenUsage,
+        tokenUsage: response.tokenUsage, modelCalls: logRun.modelCalls,
       })
       return {
         firstResponse, model: response.model, tokenUsage: response.tokenUsage,
@@ -191,31 +194,57 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const observations = []
       let action = null
       let proposal = null
+      let actionRejection = null
+      let musicFeedback = null
+      let feedbackResponse = null
       for (const call of calls) {
         const tool = safeTools[call.name]
         let args = call.arguments
-        let validationError = validateToolArguments(call.name, args)
+        let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args)
         let observation
         if (tooManyCalls) observation = { ok: false, error: '本轮最多执行一个 Tool；所有并发 Tool Call 均未执行' }
+        else if (call.name === 'record_music_feedback') {
+          musicFeedback = recordFeedback(args, state.agentState)
+          feedbackResponse = musicFeedback ? '记住了，这首歌的反馈会用于接下来的选歌。' : '你说的是哪一首歌？'
+          observation = musicFeedback ? { ok: true, result: { status: 'RECORDED' } } : { ok: false, error: '缺少有效歌曲或原文证据' }
+        }
         else if (call.name === 'propose_music') {
           const query = validationError ? '' : args.query.trim()
           const response = validationError ? '' : args.response.trim()
           const responseIssue = validationError ? null : playbackFactIssue(response, state.agentState)
           if (validationError) observation = { ok: false, error: validationError }
           else if (!/[?？]/u.test(response)) observation = { ok: false, error: 'propose_music.response 必须是等待用户确认的问句' }
+          else if (safePublicReply(response) !== response) observation = { ok: false, error: '建议回复含内部上下文标记' }
           else if (responseIssue) observation = { ok: false, error: `propose_music.response 不能声称未执行的播放事实：${responseIssue}` }
           else {
-            proposal = { type: 'RECOMMEND', query, status: 'AWAITING_CONFIRMATION' }
+            const conditions = normalizeConditions(args.conditions)
+            proposal = { type: 'RECOMMEND', query, status: 'AWAITING_CONFIRMATION', ...(conditions ? { conditions } : {}) }
             observation = { ok: true, result: { status: 'PROPOSED', proposal } }
           }
         }
         else if (!tool) observation = { ok: false, error: '该 Tool 未在 Unified Runtime 中开放' }
         else {
-          if (!validationError && isMusicSideEffectTool(call.name)) {
-            try {
-              args = await authorizeMusicToolCall(call, state.agentState, options, logRun)
-            } catch (cause) {
-              validationError = cause instanceof Error ? cause.message : String(cause)
+          if (isMusicSideEffectTool(call.name)) {
+            const policy = validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
+            if (policy.status === 'AUTHORIZED') {
+              args = policy.parameters
+              if (call.name === 'recommend_music') {
+                // Durable, confirmed track-specific memories only; no inference from one skip.
+                const facts = state.context.relevantMemory?.matches ?? []
+                const trackFacts = facts.filter((v) => ['confirmed','CONFIRMED'].includes(v.status) && v.track?.uri && v.tags?.includes('dimension:track'))
+                const dislikes = trackFacts.filter((v) => v.tags.includes('dislike')).map((v) => v.track.uri)
+                const likes = trackFacts.filter((v) => v.tags.includes('preference')).map((v) => v.track.uri)
+                const explicit = new Set((state.agentState.conversationState.musicFeedback ?? []).map((v) => v.track.uri))
+                args = { ...args, excludeUris: [...new Set([...args.excludeUris, ...dislikes.filter((uri) => !explicit.has(uri))])], preferredUris: [...new Set([...(args.preferredUris ?? []), ...likes.filter((uri) => !explicit.has(uri))])] }
+                if (call.arguments.excludeCurrentTrack && state.agentState.currentTrack?.uri) musicFeedback = recordFeedback({ reference: 'CURRENT_TRACK', stance: 'SKIP', scope: 'SESSION', authorizationQuote: call.arguments.authorizationQuote }, state.agentState)
+              }
+              capabilityStage(logRun, 'agent_action_authorized', {
+                tool: call.name, source: policy.source, authorizationQuote: policy.evidence,
+                normalizedArguments: args, modelCalls: logRun.modelCalls,
+              })
+            } else {
+              validationError = policy.reason
+              actionRejection = policy
             }
           }
           if (validationError) observation = { ok: false, error: validationError }
@@ -228,6 +257,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
               observation = { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
             }
           }
+        }
+        if (isMusicSideEffectTool(call.name) && !observation.ok) {
+          actionRejection ??= { status: 'REJECTED', code: 'ACTION_NOT_CREATED', reason: observation.error }
+          observation = { ...observation, policyStatus: actionRejection.status, errorCode: actionRejection.code }
+          capabilityStage(logRun, 'agent_action_authorization_rejected', {
+            tool: call.name, reason: actionRejection.reason, errorCode: actionRejection.code, modelCalls: logRun.modelCalls,
+          })
         }
         observations.push({ call, observation })
       }
@@ -242,25 +278,29 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const actionResult = action ? observations.findLast(({ observation }) => observation.ok)?.observation?.result : null
       const plannedResponse = action ? safeToolResponse(actionResult, '') : null
       const proposalResponse = proposal ? state.firstResponse.toolCalls.find((call) => call.name === 'propose_music')?.arguments.response.trim() : null
-      const immediateResponse = plannedResponse ?? proposalResponse
+      // 拒绝的副作用不进入自由收尾模型，避免用语言承诺一个不存在的客户端动作。
+      const immediateResponse = plannedResponse ?? (proposalResponse ? safePublicReply(proposalResponse) : null) ?? feedbackResponse ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
       if (immediateResponse) onStreamEvent?.({ type: 'delta', text: immediateResponse })
-      capabilityStage(logRun, 'agent_unified_tool_observed', { observations })
+      capabilityStage(logRun, 'agent_unified_tool_observed', { observations: observations.map(({ call, observation }) => ({ tool: call.name, ok: observation.ok, error: observation.error ?? null, errorCode: observation.errorCode ?? null, status: observation.result?.status ?? null })), modelCalls: logRun.modelCalls })
       if (action) capabilityStage(logRun, 'agent_planned_response', { response: plannedResponse, plannedAction: action })
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
-        context: (action || proposal) ? {
+        context: (action || proposal || actionRejection || feedbackResponse) ? {
           ...state.context,
-          conversationState: { ...state.context.conversationState, pendingProposal: proposal },
+          conversationState: { ...state.context.conversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}) },
         } : state.context,
-        trace: [record(state, 'UNIFIED_TOOL_RESULT', { observations })],
+        trace: [agentStep(state.runId, 'UNIFIED_TOOL_RESULT', { observations })],
       }
     },
 
     async finalResponse(state) {
+      logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
       const request = { messages: state.messages, tools: [], toolChoice: 'none', signal }
+      // Buffer the provisional text until the action decision and output boundary are known.
+      const chunks = []
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
         ? await agentLlm.stream(request, (event) => {
-          if (event.type === 'text_delta') onStreamEvent({ type: 'delta', text: event.delta })
+          if (event.type === 'text_delta') chunks.push(event.delta)
         })
         : await agentLlm(request)
       logRun.model = response.model
@@ -269,16 +309,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const candidate = final.content.trim() || '我这轮没有组织好回答，你可以换个说法再告诉我。'
       const playbackIssue = playbackFactIssue(candidate, state.agentState)
       const modelFinalResponse = playbackIssue ? safePlaybackFallback(playbackIssue) : candidate
-      if (playbackIssue && onStreamEvent) {
-        onStreamEvent({ type: 'reset' })
-        onStreamEvent({ type: 'delta', text: modelFinalResponse })
-      }
-      const finalResponse = safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse)
+      const finalResponse = safePublicReply(safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse))
+      emitVerifiedText(onStreamEvent, chunks, finalResponse)
       const tokenUsage = mergeAgentUsage(state.tokenUsage, response.tokenUsage)
       capabilityStage(logRun, 'agent_unified_final_response', {
         response: finalResponse,
         tools: state.toolResult?.observations?.map(({ call }) => call.name) ?? [],
-        playbackFactIssue: playbackIssue,
+        playbackFactIssue: playbackIssue, modelCalls: logRun.modelCalls,
       })
       if (state.action) capabilityStage(logRun, 'agent_planned_response', { response: finalResponse, plannedAction: state.action })
       return {
@@ -300,95 +337,17 @@ function routeAfterAgent(state) {
 }
 
 function routeAfterTool(state) {
-  return state.action || state.proposal ? END : 'final_response'
+  return state.finalResponse !== null && state.finalResponse !== undefined ? END : 'final_response'
 }
 
 function validateToolArguments(name, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool 参数必须是 JSON 对象'
   if (name === 'search_memory') return typeof args.query === 'string' && args.query.trim() && Object.keys(args).every((key) => key === 'query') ? null : 'search_memory 只接受非空 query'
   if (['get_music_context', 'get_track_insight'].includes(name)) return Object.keys(args).length ? `${name} 不接受参数` : null
-  if (name === 'search_music' || name === 'recommend_music') {
-    const keysValid = Object.keys(args).every((key) => ['query', 'authorizationQuote', 'excludeCurrentTrack'].includes(key))
-    if (!keysValid || typeof args.query !== 'string' || typeof args.authorizationQuote !== 'string' || typeof args.excludeCurrentTrack !== 'boolean') return `${name} 参数结构无效`
-    if (name === 'search_music' && !args.query.trim()) return 'search_music.query 不能为空'
-    return null
-  }
-  if (name === 'playback_control') {
-    const keysValid = Object.keys(args).every((key) => ['command', 'authorizationQuote'].includes(key))
-    return keysValid && ['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'].includes(args.command) && typeof args.authorizationQuote === 'string'
-      ? null
-      : 'playback_control 参数结构无效'
-  }
+  if (name === 'propose_music') { try { normalizeConditions(args.conditions) } catch (error) { return error.message } }
   if (name === 'propose_music') return typeof args.query === 'string' && args.query.trim() && typeof args.response === 'string' && args.response.trim()
     ? null : 'propose_music 参数结构无效'
   return 'Tool 未授权'
-}
-
-function isMusicSideEffectTool(name) {
-  return ['search_music', 'recommend_music', 'playback_control'].includes(name)
-}
-
-async function authorizeMusicToolCall(call, agentState, options, logRun) {
-  const quote = call.arguments.authorizationQuote.trim()
-  if (!quote || !agentState.userMessage.includes(quote)) throw new Error('动作授权引句必须是本轮用户原文的连续片段')
-  const deterministic = explicitMusicAuthorization(call, agentState)
-  if (deterministic) {
-    capabilityStage(logRun, 'agent_action_authorized', {
-      tool: call.name, method: 'EXPLICIT_CURRENT_MESSAGE', authorizationQuote: quote, normalizedArguments: deterministic,
-    })
-    return deterministic
-  }
-  if (typeof options.actionAuthorizationLlm !== 'function') throw new Error('Unified Runtime 未配置动作授权校验器')
-  const understood = await understandConversation(options.actionAuthorizationLlm, agentState, {
-    onRawOutput: (data) => capabilityStage(logRun, 'agent_action_authorization_understanding', data),
-  })
-  const intent = call.name === 'search_music' ? 'SEARCH' : call.name === 'recommend_music' ? 'RECOMMEND' : 'CONTROL'
-  const decision = validateDecisionForUnderstanding({
-    action: 'tool', intent, conversationMove: 'ANSWER', reason: '动作请求待授权校验', response: null,
-    toolCall: { name: call.name, arguments: call.arguments },
-  }, understood.understanding, {
-    currentTrack: agentState.currentTrack,
-    playbackState: agentState.playbackState,
-  })
-  capabilityStage(logRun, 'agent_action_authorized', {
-    tool: call.name, intent: understood.understanding.listeningRequest?.type ?? null,
-    authorizationQuote: quote, normalizedArguments: decision.toolCall.arguments,
-  })
-  return decision.toolCall.arguments
-}
-
-function explicitMusicAuthorization(call, agentState) {
-  const message = agentState.userMessage.trim()
-  // “你可以暂停吗”是能力询问，不是当前动作授权。
-  if (/(?:可以|能不能|能否|会)否?.{0,8}(?:吗|？|\?)/u.test(message)) return null
-  if (call.name === 'playback_control') {
-    const cues = {
-      PAUSE: /(?:暂停|停一下|先停|别放了|\bpause\b)/iu,
-      RESUME: /(?:继续(?:播放|放|听)?|恢复播放|\bresume\b)/iu,
-      NEXT: /(?:下一首|切歌|换一首|跳过|\bnext\b)/iu,
-      PREVIOUS: /(?:上一首|前一首|\bprevious\b)/iu,
-    }
-    return cues[call.arguments.command]?.test(message) ? { command: call.arguments.command } : null
-  }
-  if (call.name === 'search_music') {
-    const query = call.arguments.query.trim()
-    const terms = normalizedTerms(query)
-    if (!query || !/(?:想听|要听|播放|放一下|帮我找|帮我搜|不是|是.+吗)/u.test(message)) return null
-    if (!terms.some((term) => normalizeAuthorizationText(message).includes(term))) return null
-    return { query, excludeUris: call.arguments.excludeCurrentTrack && agentState.currentTrack?.uri ? [agentState.currentTrack.uri] : [] }
-  }
-  if (call.name === 'recommend_music' && /(?:推荐|来点|来一首|随便|别的歌|其他歌|其它歌|想听|换一首)/u.test(message)) {
-    return { query: call.arguments.query.trim(), excludeUris: call.arguments.excludeCurrentTrack && agentState.currentTrack?.uri ? [agentState.currentTrack.uri] : [] }
-  }
-  return null
-}
-
-function normalizedTerms(value) {
-  return normalizeAuthorizationText(value).split(/[\s·、，,\-]+/u).filter((term) => term.length > 1)
-}
-
-function normalizeAuthorizationText(value) {
-  return String(value ?? '').normalize('NFKC').toLocaleLowerCase().replaceAll('瑩', '莹')
 }
 
 function normalizeResponse(response) {
@@ -406,4 +365,14 @@ function assistantMessage(response) {
 
 function mergeAgentUsage(first, second) {
   return { agentCall: first ?? null, observationCall: second ?? null }
+}
+
+function safePublicReply(text) {
+  if (['[音乐上下文快照', '【历史音乐事实】', '【当前运行环境】', '【相关记忆', '【动作执行事实】'].some((marker) => text.includes(marker))) return '刚才的回复没有整理好。我们继续聊音乐吧。'
+  return text
+}
+function emitVerifiedText(callback, chunks, text) {
+  if (!callback) return
+  if (chunks.length && chunks.join('') === text) for (const chunk of chunks) callback({ type: 'delta', text: chunk })
+  else if (text) callback({ type: 'delta', text })
 }

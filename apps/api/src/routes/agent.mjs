@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { json, readRequestJson } from '../http.mjs'
 import { capabilityStage } from '../mori-agent/shared/logger.mjs'
+import { validateActionResult } from './action-result-contract.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
 const contentTypes = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' }
@@ -82,15 +83,21 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     // 未回写的客户端动作会自然过期。每次签发新 Token 前顺手清理，避免只有客户端主动
     // 调用 action-result 时才回收，从而让长期运行的 API 进程积累失效记录。
     if (result.success && result.action && memory.pendingActionResults) pruneExpiredActionResults(memory.pendingActionResults)
-    const actionResultToken = result.success && result.action && memory.pendingActionResults ? randomUUID() : null
+    const actionResultToken = result.success && result.action && memory.pendingActionResults && !abortController?.signal.aborted ? randomUUID() : null
+    const action = actionResultToken ? { ...result.action, actionId: randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 } : result.action
     if (actionResultToken) {
+      capabilityStage(correlatedLogRun, 'agent_action_dispatched', { actionId: action.actionId, actionType: action.type, policyStatus: action.policyStatus, lifecycle: action.lifecycle })
       memory.pendingActionResults.set(actionResultToken, {
         exchangeId,
+        action,
+        lifecycle: 'DISPATCHED',
+        issuedAt: Date.now(),
+        input,
         runId: result.meta?.runId ?? null,
         promptVersion: result.meta?.version ?? 'unknown',
         model: result.meta?.model ?? 'unknown',
         requestId,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        expiresAt: action.expiresAt,
       })
     }
     if (archive) {
@@ -99,7 +106,7 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
       const completedUserMessage = await memory.memoryRepository.appendConversationMessage(conversationRecord(input, memory.memoryUserId, exchangeId, 'user', result.success ? 'completed' : 'failed', createdAt))
       // 有客户端动作时，服务端回复只是 planned 文案。先保存 pending，等 Extension
       // 以同一 exchangeId 回写用户真正看到的最终回复和确认后的歌曲。
-      const assistantMessage = result.success
+      const assistantMessage = result.success && !abortController?.signal.aborted
         ? await memory.memoryRepository.appendConversationMessage(conversationRecord({ ...input, userMessage: result.finalResponse }, memory.memoryUserId, exchangeId, 'assistant', result.action ? 'pending' : 'completed', new Date().toISOString()))
         : null
       const routeLogRun = result.meta?.runId ? correlatedLogRun : null
@@ -118,14 +125,17 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     }
     capabilityStage(correlatedLogRun, result.success ? 'agent_route_completed' : 'agent_route_failed', {
       requestId, exchangeId, runId: result.meta?.runId ?? null, success: result.success,
-      actionType: result.action?.type ?? 'direct_response', httpStatus: result.success ? 200 : 400,
+      actionType: result.action?.type ?? 'direct_response', actionId: action?.actionId ?? null, httpStatus: result.success ? 200 : 400,
       ...(result.error ? { error: result.error } : {}),
     })
-    const payload = { ...result, exchangeId, ...(actionResultToken ? { actionResultToken } : {}) }
+    const payload = { ...result, ...(action ? { action } : {}), exchangeId, ...(actionResultToken ? { actionResultToken } : {}) }
     if (stream) {
-      if (!response.destroyed && !response.writableEnded) {
+      if (!response.destroyed && !response.writableEnded && !abortController.signal.aborted) {
         response.write(`data: ${JSON.stringify({ type: 'result', result: payload })}\n\n`)
         response.end()
+      } else if (actionResultToken) {
+        memory.pendingActionResults.delete(actionResultToken)
+        capabilityStage(correlatedLogRun, 'agent_action_cancelled', { actionId: action.actionId, reason: 'client_disconnected_before_dispatch' })
       }
     } else json(request, response, result.success ? 200 : 400, payload)
   } catch (error) {
@@ -142,15 +152,17 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
 }
 
 async function storeActionResult(request, response, memory) {
+  let claimed = null
   try {
     const input = await readRequestJson(request)
     pruneExpiredActionResults(memory.pendingActionResults)
     const pending = typeof input?.actionResultToken === 'string' ? memory.pendingActionResults.get(input.actionResultToken) : null
-    if (!isUuid(input?.exchangeId) || typeof input?.finalResponse !== 'string' || !input.finalResponse.trim()
-      || !['COMPLETED', 'FAILED'].includes(input?.status) || !pending
-      || pending.exchangeId !== input.exchangeId || pending.runId !== (input.runId ?? null)) {
-      json(request, response, 400, { success: false, error: 'Invalid action result' }); return
-    }
+    const issue = validateActionResult(input, pending)
+    if (issue) { json(request, response, 400, { success: false, error: issue }); return }
+    // 在任何 await 之前认领回写；同一 token 的并发请求不能重复写入归档或触发 Memory。
+    pending.lifecycle = 'PROCESSING_RESULT'
+    claimed = pending
+    const observedTrack = input.observedPlayback?.track ?? null
     // 回写属于原 Agent Run 的后半段，必须沿用签发动作时的版本与关联 ID；即使没有配置
     // Memory Repository，也要记录用户最终看到的文案，才能与 planned response 正确对照。
     const routeLogRun = pending.runId ? {
@@ -162,18 +174,19 @@ async function storeActionResult(request, response, memory) {
       exchangeId: pending.exchangeId,
     } : null
     if (routeLogRun) {
-      capabilityStage(routeLogRun, 'agent_action_result_received', { exchangeId: input.exchangeId, status: input.status, currentTrack: input.currentTrack ?? null })
-      capabilityStage(routeLogRun, 'agent_user_visible_response', { exchangeId: input.exchangeId, status: input.status, response: input.finalResponse.trim(), currentTrack: input.currentTrack ?? null })
+      capabilityStage(routeLogRun, 'agent_action_result_received', { exchangeId: input.exchangeId, actionId: input.actionId, lifecycle: input.lifecycle, outcome: input.outcome, status: input.status, selectedTrack: input.selectedTrack, recommendationEvidence: input.recommendationEvidence ?? null, currentTrack: observedTrack, observedPlayback: input.observedPlayback, errorCode: input.errorCode ?? null })
+      capabilityStage(routeLogRun, 'agent_user_visible_response', { exchangeId: input.exchangeId, actionId: input.actionId, outcome: input.outcome, status: input.status, response: input.finalResponse.trim(), currentTrack: observedTrack })
     }
     if (memory.memoryRepository?.available && memory.memoryUserId) {
       const assistantMessage = await memory.memoryRepository.appendConversationMessage(conversationRecord({
         userMessage: input.finalResponse.trim(),
-        currentTrack: input.currentTrack ?? null,
+        currentTrack: observedTrack,
         timeZone: input.timeZone,
       }, memory.memoryUserId, input.exchangeId, 'assistant', 'completed', new Date().toISOString()))
       if (routeLogRun) capabilityStage(routeLogRun, 'agent_action_result_archived', { exchangeId: input.exchangeId, status: input.status, assistantMessageStatus: 'completed' })
-      if (input.status === 'COMPLETED' && memory.postTurnMemoryProcessor && pending.input && pending.userMessage) {
-        const completedInput = { ...pending.input, currentTrack: input.currentTrack ?? pending.input.currentTrack ?? null }
+      if (input.outcome === 'SUCCESS' && memory.postTurnMemoryProcessor && pending.input && pending.userMessage) {
+        // 用户表达对应请求前的歌曲，assistant 归档才关联执行后的歌曲。
+        const completedInput = pending.input
         if (routeLogRun) capabilityStage(routeLogRun, 'agent_post_turn_memory_scheduled', { exchangeId: input.exchangeId, trigger: 'client_action_result_archived' })
         void memory.postTurnMemoryProcessor.process({ input: completedInput, userMessage: pending.userMessage, assistantMessage, agentRunId: pending.runId }).catch(() => undefined)
       }
@@ -181,15 +194,18 @@ async function storeActionResult(request, response, memory) {
     memory.pendingActionResults.delete(input.actionResultToken)
     json(request, response, 200, { success: true })
   } catch (error) {
-    json(request, response, error?.statusCode ?? 400, { success: false, error: error instanceof Error ? error.message : 'Invalid action result' })
+    if (claimed) claimed.lifecycle = 'DISPATCHED'
+    json(request, response, error?.statusCode ?? (claimed ? 503 : 400), { success: false, error: error instanceof Error ? error.message : 'Invalid action result' })
   }
 }
 
 function pruneExpiredActionResults(values) {
-  for (const [token, value] of values) if (value.expiresAt <= Date.now()) values.delete(token)
+  for (const [token, value] of values) {
+    if (value.lifecycle === 'PROCESSING_RESULT' || value.expiresAt > Date.now()) continue
+    values.delete(token)
+    capabilityStage({ runId: value.runId, capability: 'conversation_agent', promptVersion: value.promptVersion, model: value.model, requestId: value.requestId, exchangeId: value.exchangeId }, 'agent_action_expired', { actionId: value.action.actionId, outcome: 'TIMEOUT', reason: 'no_terminal_result_received' })
+  }
 }
-
-function isUuid(value) { return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value) }
 
 function conversationRecord(input, userId, exchangeId, role, status, createdAt) {
   const track = input.currentTrack

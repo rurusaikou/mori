@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { isAllowedOrigin, json } from './http.mjs'
 import { logError, logInfo } from './logging.mjs'
 import { handleLogsRoute } from './routes/logs.mjs'
-import { createMusicProfileRoute } from './routes/music-profile.mjs'
+import { createMusicProfileRoute, createCachedMusicFeaturesRoute } from './routes/music-profile.mjs'
 import { createCapabilityRegistry } from './mori-agent/brain/capability-registry.mjs'
 import { createCapabilityRoutes } from './routes/capabilities.mjs'
 import { createAgentRoutes } from './routes/agent.mjs'
@@ -36,6 +36,7 @@ const analyzeMusicProfile = createMusicProfileService({
   generateMusicPortrait,
   melodataBaseUrl: process.env.MELODATA_BASE_URL?.trim(),
 })
+const handleCachedMusicFeaturesRoute = createCachedMusicFeaturesRoute(featureStore)
 const handleMusicProfileRoute = createMusicProfileRoute(analyzeMusicProfile)
 const handleCapabilityRequest = createCapabilityRoutes(createCapabilityRegistry())
 const structuredLlm = createCapabilityLlm()
@@ -65,8 +66,8 @@ const songUnderstandingAgent = createSongUnderstandingAgent({
   logError,
 })
 const handleAgentRequest = createAgentRoutes({
-  productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, actionAuthorizationLlm: structuredLlm, musicSearchMode: 'library', memoryRepository, memoryUserId, songUnderstandingAgent }),
-  playgroundAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, actionAuthorizationLlm: structuredLlm, logSource: 'debug' }),
+  productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', memoryRepository, memoryUserId, songUnderstandingAgent }),
+  playgroundAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, logSource: 'debug' }),
   memoryRepository,
   memoryUserId,
   postTurnMemoryProcessor,
@@ -85,6 +86,7 @@ createServer(async (request, response) => {
   if (await handleAgentRequest(request, response)) return
   if (await handleMemoryRequest(request, response)) return
   if (request.method === 'POST' && request.url === '/logs') { await handleLogsRoute(request, response); return }
+  if (request.method === 'POST' && request.url === '/music-features') { await handleCachedMusicFeaturesRoute(request, response); return }
   if (request.method === 'POST' && request.url === '/music-profile') { await handleMusicProfileRoute(request, response); return }
   json(request, response, 404, { error: 'Not found' })
 }).listen(port, '127.0.0.1', () => logInfo('server', 'listening', { url: `http://127.0.0.1:${port}`, cachedFeatures: featureStore.size }))

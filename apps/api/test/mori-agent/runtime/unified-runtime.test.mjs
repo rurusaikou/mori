@@ -75,8 +75,9 @@ test('Context Builder keeps persona, memory, runtime facts, and historical music
   assert.match(context.messages[0].content, /证据=用户说下课后聊得很开心/)
   assert.match(context.messages[0].content, /当前歌曲：当前歌曲 — 歌手/)
   assert.equal(context.messages[1].role, 'user')
-  assert.match(context.messages[1].content, /发言时播放：当时播放 — 播放歌手/)
-  assert.match(context.messages[1].content, /当时讨论：当时讨论 — 讨论歌手/)
+  assert.equal(context.messages[1].content, '这首歌我喜欢')
+  assert.match(context.messages[0].content, /发言时播放：当时播放 — 播放歌手/)
+  assert.match(context.messages[0].content, /当时讨论：当时讨论 — 讨论歌手/)
   assert.equal(context.messages.at(-1).role, 'user')
   assert.equal(context.messages.at(-1).content, base.userMessage)
 })
@@ -139,33 +140,27 @@ test('unified runtime clears provisional text before tool observation and stream
   const events = []
   await runtime.execute({ ...base, userMessage: '你记得日语课吗？' }, { onStreamEvent: (event) => events.push(event) })
 
-  assert.deepEqual(events.map((event) => event.type), ['delta', 'reset', 'tool_start', 'delta'])
+  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start', 'delta'])
   assert.equal(events.at(-1).text, '记得你刚上完日语课。')
 })
 
-test('unified runtime refuses an ambiguous playback call without semantic action authorization', async () => {
-  const requests = []
-  const runtime = createMoriAgent(async (value) => {
-    requests.push(value)
-    if (requests.length === 1) return {
-      content: '', model: 'unified-test', tokenUsage: null,
-      toolCalls: [{ id: 'unsafe-call', name: 'playback_control', arguments: { command: 'PAUSE', authorizationQuote: '安静一点' } }],
-    }
-    return { content: '这轮我没有执行播放操作。', toolCalls: [], model: 'unified-test', tokenUsage: null }
-  }, {
-    runtime: 'unified', persona: 'Mori Persona', logSource: 'test',
-    actionAuthorizationLlm: async () => ({ data: {
-      scene: 'DAILY_CHAT', meaning: '普通聊天', turnRelation: 'CONTINUATION', reference: null,
-      listeningRequest: null, emotion: null, topic: null, communicativeAct: 'OTHER', eventFrame: null,
-      conversationState: { activeTopic: null, entities: [], facts: [], unresolvedContext: null },
-      confidence: 0.9, ambiguity: null,
-    }, model: 'auth-test', tokenUsage: null }),
-  })
+// 语义错误不再由第二个 LLM 裁决。这里验证可确定校验的证据边界；
+// 否定、歧义、能力询问的真实模型行为由 conversation-cases 评估。
+test('unified rejects a side effect with evidence not in the current turn without a second model', async () => {
+  let calls = 0
+  const runtime = createMoriAgent(async () => {
+    calls += 1
+    return { content: '我这就帮你暂停', model: 'unified-test', tokenUsage: null,
+      toolCalls: [{ id: 'unsafe-call', name: 'playback_control', arguments: { command: 'PAUSE', authorizationQuote: '历史中的暂停' } }] }
+  }, { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
   const result = await runtime.execute({ ...base, userMessage: '安静一点', conversationHistory: [] })
-
-  assert.equal(requests[0].tools.some((tool) => tool.name === 'playback_control'), true)
-  assert.match(requests[1].messages.at(-1).content, /listeningRequest 为空时不能调用音乐动作 Tool/)
+  assert.equal(result.success, true, result.error)
+  assert.equal(calls, 1)
+  assert.equal(result.meta.modelCalls, 1)
   assert.equal(result.action, undefined)
+  assert.match(result.finalResponse, /没有发出音乐操作/)
+  assert.doesNotMatch(result.finalResponse, /我这就帮你暂停/)
+  assert.equal(result.conversationContext.conversationState.pendingProposal, null)
 })
 
 test('unified runtime gates playback action and routes the approved action to Extension', async () => {
@@ -376,3 +371,18 @@ test('unified direct replies cannot claim an unexecuted playback change', async 
 
   assert.equal(result.finalResponse, '音乐还在继续。你想安静一下的话，告诉我一声，我可以替你暂停。')
 })
+
+for (const [userMessage, command] of [['先别让音乐响了', 'PAUSE'], ['接着刚才的听', 'RESUME'], ['跳到后面那一首', 'NEXT'], ['回去听刚才那一曲', 'PREVIOUS']]) {
+  test(`Unified dispatches model-selected ${command} without keyword matching: ${userMessage}`, async () => {
+    let calls = 0
+    const runtime = createMoriAgent(async () => {
+      calls++
+      return { content: '', model: 'stub', toolCalls: [{ name: 'playback_control', arguments: { command, authorizationQuote: userMessage } }] }
+    }, { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test', actionAuthorizationLlm: async () => { throw new Error('重复语义调用') } })
+    const result = await runtime.execute({ ...base, userMessage })
+    assert.equal(result.success, true, result.error)
+    assert.deepEqual(result.action, { type: 'playback_control', command })
+    assert.equal(calls, 1)
+    assert.equal(result.meta.modelCalls, 1)
+  })
+}

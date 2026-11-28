@@ -99,3 +99,12 @@ Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写�
 - 全项目检查：`npm run check`
 
 调整某层逻辑时，应在同层修改并补充 `apps/api/test/` 中的回归用例；不要把 Bad Case 文案不断追加到通用 Prompt。
+
+## MC-025：Unified 动作边界与真实音乐结果（实施版）
+
+- Unified 中第一轮 Conversation Model 是唯一的语义决策者；`runtime/action-policy.mjs` 只校验 Tool、参数、当前轮原文引句、待确认提议与播放前置条件。拒绝的副作用不再进入自由收尾模型。原文引句不是独立的语义授权证明，语义误执行必须通过真实模型评测验证。
+- 正式 API 签发独立 `actionId`、一次性结果 token、关联 `runId/exchangeId`、执行截止和回写有效期。Extension 回写 `lifecycle=FINISHED` 与业务 `outcome`，分离 `selectedTrack` 和 `observedPlayback`；HTTP 200 或流程结束不意味着歌曲已经播放。校验与相关测试见 `routes/action-result-contract.mjs`。当前 pending 注册表在 API 内存中，重启恢复及跨客户端操作竞争仍未解决。
+- `shared/music-request.mjs` 定义结构化目录目标、推荐条件、歌曲反馈与依据。`search_music` 在完整可读取个人曲库中匹配歌曲、歌手、专辑、版本，排除拒绝 URI 后再进行 Spotify 目录搜索兜底。简繁字转换使用通用字符映射，不为某位歌手硬编码；不保证所有别名或译名命中。
+- `recommend_music` 的情景/期望特征与目录实体分离；Extension 按已有曲库、明确反馈、缓存歌曲特征与真实画像排序。`POST /music-features` 只读已有 MeloData 缓存，不现场调用第三方分析。缺少特征时不虚构实际节奏或情绪，并将缺失信息作为推荐依据的一部分。
+- 推荐执行依据及业务结果以 `musicAction` 随 assistant 消息进入后续 Context；历史音乐事实位于独立 system 上下文，不再拼接进用户原话。Unified 先缓冲生成内容，确认 Tool 决策及输出边界后再发送可见文本，牺牲首字延迟以避免显示未经检查的过渡承诺和内部标记。
+- `record_music_feedback` 记录明确关联歌曲的 LIKE/DISLIKE/SKIP；短期反馈与长期反馈分离，跨日本地保留有限的明确长期反馈，复用相关 confirmed Memory。个人曲库属于当前账号可读数据，不等价于用户明确喜欢每首歌。播放器和真实模型联调仍需要在本地完成。

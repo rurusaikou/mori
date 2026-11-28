@@ -3,8 +3,8 @@
  * 输入：Chrome runtime 消息、工具栏事件和 offscreen document 上报的播放事件。
  * 输出：统一 RuntimeResponse、状态持久化操作，以及向标签页广播的业务状态。
  */
-import { getCompanionData, saveMusicMemory, sendCompanionMessage } from '../companion/companion-service'
-import type { ConversationMessage, MusicTrack } from '@mori/domain'
+import { getCompanionData, saveMusicMemory, sendCompanionMessage, type MusicRequestAction } from '../companion/companion-service'
+import type { ConversationMessage, MusicTrack, MusicActionExecution, MusicFeatures, RecommendationEvidence } from '@mori/domain'
 import { syncListeningTransition } from '../companion/memory-client'
 import type { RuntimeRequest, RuntimeResponse, TabMessage } from '../shared/messages'
 import { broadcastTabMessage } from '../shared/tab-messaging'
@@ -13,7 +13,8 @@ import { MusicController } from './music-controller'
 import { analyzeMusicPreference, getMusicPreferenceState } from './music-preference-service'
 import { PresenceController } from './presence-controller'
 import { logError, logInfo } from './logger'
-import { exactSearchMatches, rankTextMatches } from './music-search-ranking.mjs'
+import { matchesMusicTarget } from './music-search-ranking.mjs'
+import { eligibleTracks, resolveSearchCandidates, rankRecommendations } from './music-recommendation-ranking.mjs'
 
 const music = new MusicController()
 const presence = new PresenceController()
@@ -118,47 +119,54 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
         // 普通聊天不再由 Extension 猜测意图，也不会预加载数百首候选。
         logInfo('conversation', 'chat_request_received', { requestId, text: message.text })
         const execute = async () => sendCompanionMessage(message.text, music.state, async (request) => {
-          if (request.type === 'playback_control') {
-            logInfo('conversation', 'agent_playback_control_started', { agentRunId: request.agentRunId ?? null, promptVersion: request.promptVersion ?? null, command: request.command })
-            try {
-              const previousUri = music.state.track?.uri ?? null
-              if (request.command === 'PAUSE') {
-                if (music.state.isPlaying) await music.toggle()
-                if (!await music.confirmPlaying(false)) throw new Error('Spotify 未确认暂停播放')
-              } else if (request.command === 'RESUME') {
-                if (!music.state.isPlaying) await music.toggle()
-                if (!await music.confirmPlaying(true)) throw new Error('Spotify 未确认继续播放')
+          let selectedTrack: MusicTrack | null = null
+          let recommendationEvidence: RecommendationEvidence | null = null
+          let observedBefore: Awaited<ReturnType<MusicController['observePlayback']>> = null
+          const identity = { actionId: request.actionId, agentRunId: request.agentRunId ?? null }
+          const expired = () => Date.now() >= (request.executeBefore ?? 0)
+          try {
+            if (expired()) return { outcome: 'TIMEOUT', selectedTrack, observedPlayback: null, errorCode: 'ACTION_EXPIRED' } satisfies MusicActionExecution
+            if (request.type === 'playback_control') {
+              logInfo('conversation', 'agent_playback_control_started', { ...identity, command: request.command })
+              observedBefore = await music.observePlayback()
+              if (!observedBefore?.track) throw new Error('没有确认可控制的播放状态')
+              if (expired()) return { outcome: 'TIMEOUT', selectedTrack, observedPlayback: observedBefore, observedBefore, errorCode: 'ACTION_EXPIRED' } satisfies MusicActionExecution
+              const previousUri = observedBefore.track.uri
+              if (request.command === 'PAUSE' || request.command === 'RESUME') {
+                const expected = request.command === 'RESUME'
+                if (observedBefore.isPlaying !== expected) await music.toggle()
+                await music.confirmPlaying(expected)
               } else {
                 await music.command(request.command === 'NEXT' ? 'next' : 'previous')
-                if (!await music.confirmTrackChanged(previousUri)) throw new Error('Spotify 未确认歌曲已经切换')
+                await music.confirmTrackChanged(previousUri)
               }
-              logInfo('conversation', 'agent_playback_control_completed', { agentRunId: request.agentRunId ?? null, promptVersion: request.promptVersion ?? null, command: request.command, isPlaying: music.state.isPlaying, trackUri: music.state.track?.uri ?? null })
-              return music.state.track
-            } catch (error) {
-              logError('conversation', 'agent_playback_control_failed', error, { agentRunId: request.agentRunId ?? null, promptVersion: request.promptVersion ?? null, command: request.command, isPlaying: music.state.isPlaying, trackUri: music.state.track?.uri ?? null })
-              throw error
+              const observedPlayback = await music.observePlayback()
+              const valid = observedPlayback?.track && (request.command === 'PAUSE' ? !observedPlayback.isPlaying : request.command === 'RESUME' ? observedPlayback.isPlaying : observedPlayback.track.uri !== previousUri)
+              const outcome = valid ? 'SUCCESS' : 'TIMEOUT'
+              logInfo('conversation', 'agent_playback_control_completed', { ...identity, command: request.command, outcome, observedPlayback })
+              return { outcome, selectedTrack, observedPlayback, observedBefore, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED' }) } satisfies MusicActionExecution
             }
+            logInfo('conversation', 'agent_music_action_started', { ...identity, intent: request.intent, query: request.query, excludeCount: request.excludeUris.length })
+            const { candidates: available, evidence } = await findMusicCandidates(request)
+            recommendationEvidence = evidence
+            const track = available[0] ?? null
+            if (!track) return { outcome: 'NO_MATCH', selectedTrack: null, observedPlayback: await music.observePlayback() } satisfies MusicActionExecution
+            if (expired()) return { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: await music.observePlayback(), errorCode: 'ACTION_EXPIRED' } satisfies MusicActionExecution
+            selectedTrack = track
+            logInfo('conversation', 'agent_music_candidate_selected', { ...identity, candidateCount: available.length, recommendationEvidence, uri: track.uri, title: track.title, artist: track.artist })
+            pendingListeningSource = 'agent_selected'
+            // 继续复用可信候选导航队列，首项始终为实际选中的 URI。
+            const navigationQueue = [track, ...available.filter((item) => item.uri !== track.uri)].slice(0, 50)
+            await music.playUri(track.uri, undefined, track, navigationQueue)
+            await music.confirmPlayback(track.uri)
+            const observedPlayback = await music.observePlayback()
+            const valid = observedPlayback?.track?.uri === track.uri && observedPlayback.isPlaying
+            if (valid) logInfo('conversation', 'agent_track_played', { ...identity, status: 'PLAYING', uri: observedPlayback.track?.uri, title: observedPlayback.track?.title, artist: observedPlayback.track?.artist })
+            return { outcome: valid ? 'SUCCESS' : 'TIMEOUT', selectedTrack, observedPlayback, recommendationEvidence, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED' }) } satisfies MusicActionExecution
+          } catch (error) {
+            logError('conversation', 'agent_action_failed', error, identity)
+            return { outcome: 'EXECUTION_FAILED', selectedTrack, recommendationEvidence, observedPlayback: await music.observePlayback(), observedBefore, errorCode: 'PROVIDER_ACTION_FAILED' } satisfies MusicActionExecution
           }
-          logInfo('conversation', 'agent_music_action_started', { agentRunId: request.agentRunId ?? null, intent: request.intent, query: request.query, excludeCount: request.excludeUris.length })
-          const candidates = await findMusicCandidates(request.query, request.intent)
-          const available = candidates.filter((item) => !request.excludeUris.includes(item.uri))
-          // 开放推荐没有足够证据做确定性排名时随机选择，避免曲库顺序让 Mori 总推荐
-          // 同一首；明确搜索仍保留最相关结果的首项顺序。
-          const track = request.intent === 'RECOMMEND' ? randomTrack(available) : available[0] ?? null
-          if (!track) {
-            logInfo('conversation', 'agent_music_action_completed', { agentRunId: request.agentRunId ?? null, status: 'NO_RESULTS', candidateCount: available.length })
-            return null
-          }
-          logInfo('conversation', 'agent_music_candidate_selected', { agentRunId: request.agentRunId ?? null, candidateCount: available.length, uri: track.uri, title: track.title, artist: track.artist })
-          pendingListeningSource = 'agent_selected'
-          // Agent 选中一首后仍要保留其余候选作为本次播放上下文，否则 Spotify 只收到
-          // 单曲 URI，随后执行 NEXT 时没有下一首可切。把选中项放在队首，既保证立即
-          // 播放目标曲，也让后续切歌沿同一批可信候选继续。
-          const navigationQueue = [track, ...available.filter((item) => item.uri !== track.uri)].slice(0, 50)
-          await music.playUri(track.uri, undefined, track, navigationQueue)
-          if (!await music.confirmPlayback(track.uri)) throw new Error('Spotify 未确认目标歌曲开始播放')
-          logInfo('conversation', 'agent_track_played', { agentRunId: request.agentRunId ?? null, status: 'PLAYING', uri: track.uri, title: track.title, artist: track.artist })
-          return track
         }, broadcastCompanionData, requestId, (event) => {
           void broadcastTabMessage({ type: 'MORI_CHAT_STREAM', requestId, ...event })
         })
@@ -232,12 +240,6 @@ async function broadcastCompanionData() {
   await broadcastTabMessage(message)
 }
 
-function randomTrack(tracks: MusicTrack[]) {
-  if (!tracks.length) return null
-  const value = crypto.getRandomValues(new Uint32Array(1))[0]
-  return tracks[value % tracks.length]
-}
-
 async function closeMoriEverywhere(source: 'toolbar') {
   // Visibility must still close globally when Spotify is temporarily unavailable. A playback
   // failure is logged, while the persisted Presence state and cross-tab broadcast always run.
@@ -247,65 +249,30 @@ async function closeMoriEverywhere(source: 'toolbar') {
   logInfo('user_event', 'mori_closed', { source, playbackStopped: !music.state.isPlaying })
 }
 
-async function findMusicCandidates(userText: string, intent: 'SEARCH' | 'RECOMMEND') {
-  // “随便推荐”没有精确歌名或歌手，不能拿整句做文本匹配。此前“给我推首歌”中的
-  // 单字“我”会错误命中歌曲《我》，导致无条件推荐持续收敛到同一首。
-  if (intent === 'RECOMMEND') {
-    const preferenceSample = await music.getPreferenceTracks()
-    const libraryCandidates = preferenceSample
-      .filter((track) => track.uri && track.title?.trim() && track.artist?.trim() && track.isPlayable !== false)
-      .map((track) => ({ ...track, catalogSource: 'user_library' as const }))
-      .slice(0, 500)
-    const constraint = userText.trim()
-    if (!constraint) {
-      logInfo('conversation', 'music_recommendation_catalog_ready', { query: '', libraryTracks: preferenceSample.length, candidates: libraryCandidates.length, spotifyFallback: false })
-      return libraryCandidates
-    }
-    // 带歌手、歌名或其他明确约束的推荐不能再从整个偏好样本随机选，否则
-    // “推荐徐佳莹”会播放无关歌手。先匹配本地样本，未命中再查询 Spotify。
-    const constrainedLibrary = rankTextMatches(libraryCandidates, constraint).slice(0, 30)
-    if (constrainedLibrary.length) {
-      logInfo('conversation', 'music_recommendation_catalog_ready', { query: constraint, libraryTracks: preferenceSample.length, candidates: constrainedLibrary.length, spotifyFallback: false })
-      return constrainedLibrary
-    }
-    let spotifyMatches: MusicTrack[] = []
-    try { spotifyMatches = await music.searchTracks(constraint, 10) }
-    catch (error) { logError('conversation', 'spotify_recommendation_search_failed', error, { query: constraint }) }
-    const constrainedSpotify = rankTextMatches(spotifyMatches, constraint).slice(0, 30)
-    logInfo('conversation', 'music_recommendation_catalog_ready', { query: constraint, libraryTracks: preferenceSample.length, candidates: constrainedSpotify.length, spotifyFallback: true })
-    return constrainedSpotify
-  }
-
-  const query = musicSearchQuery(userText)
-  // 精确搜索使用完整可搜索曲库，而不是直接读取 cache.tracks。后者只是 UI 按需缓存，
-  // 在用户没有逐个打开歌单时并不完整。
+async function findMusicCandidates(request: MusicRequestAction): Promise<{ candidates: MusicTrack[]; evidence: RecommendationEvidence | null }> {
+  // Full readable library, not the preference-analysis sample or UI cache.
   const library = await music.getSearchableLibraryTracks()
-  const exactLibraryMatches = exactSearchMatches(library, query).slice(0, 30)
-  if (exactLibraryMatches.length) {
-    logInfo('conversation', 'music_search_catalog_ready', { query, libraryTracks: library.length, libraryMatches: exactLibraryMatches.length, spotifyFallback: false, spotifyMatches: 0 })
-    return exactLibraryMatches
-  }
-
-  // 完整个人曲库没有歌名/歌手命中时才访问 Spotify Search。此时无需再把无关的
-  // 本地样本塞进本轮精确搜索；只传 Spotify 命中能缩小 payload 和误选空间。
-  let spotifyMatches: MusicTrack[] = []
-  try { spotifyMatches = await music.searchTracks(query, 10) }
-  catch (error) { logError('conversation', 'spotify_search_failed', error, { query }) }
-  const exactSpotifyMatches = exactSearchMatches(spotifyMatches, query).slice(0, 30)
-  logInfo('conversation', 'music_search_catalog_ready', { query, libraryTracks: library.length, libraryMatches: 0, spotifyFallback: true, spotifyMatches: spotifyMatches.length, exactMatches: exactSpotifyMatches.length })
-  return exactSpotifyMatches
-}
-
-function musicSearchQuery(text: string) {
-  const stripped = text
-    .replace(/[《》「」“”]/gu, ' ')
-    // Extension 必须和 Agent 提取出同一个检索实体。若把“还”“的其他歌”留在 query
-    // 中，服务端虽然正确选择 search_music，预加载阶段仍会把可信候选过滤成空数组。
-    .replace(/(?:我)?(?:还想听|想要听|想听|要听|播放|放一首|来一首|来点|帮我找|帮我搜|给我放)/gu, ' ')
-    .replace(/(?:的)?(?:其他|其它|别的)?(?:歌曲?|音乐)(?:吧|呢|啊|呀)?$/u, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim()
-  return stripped || text.trim()
+  const search = (query: string) => music.searchTracks(query, 50)
+  if (request.intent === 'SEARCH') return { candidates: await resolveSearchCandidates({ library, search, query: request.query, target: request.target, excluded: request.excludeUris }), evidence: null }
+  const target = request.conditions?.target
+  let candidates = eligibleTracks(library, request.excludeUris).filter((track) => matchesMusicTarget(track, target)).map((track): MusicTrack => ({ ...track, catalogSource: 'user_library' }))
+  // Only a concrete catalog entity can trigger Spotify Search. Open mood requests are ranking goals.
+  if (!candidates.length && target) candidates = await resolveSearchCandidates({ library: [], search, query: '', target, excluded: request.excludeUris })
+  if (!candidates.length) return { candidates: [], evidence: null }
+  const profile = await extensionStorage.getMusicPreference()
+  const featuresByIsrc: Record<string, MusicFeatures> = {}
+  const isrcs = [...new Set(candidates.map((track) => track.isrc?.replaceAll('-', '').toUpperCase()).filter((value): value is string => typeof value === 'string' && /^[A-Z0-9]{12}$/.test(value)))]
+  try {
+    const base = (await extensionStorage.getApiBaseUrl()).replace(/\/$/, '')
+    // Only use cached measurements; do not trigger a long third-party analysis on the chat path.
+    for (let offset = 0; offset < isrcs.length && Date.now() < (request.executeBefore ?? 0); offset += 1000) {
+      const response = await fetch(`${base}/music-features`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isrcs: isrcs.slice(offset, offset + 1000) }), signal: AbortSignal.timeout(5000) })
+      if (!response.ok) throw new Error('Cached music features unavailable')
+      Object.assign(featuresByIsrc, (await response.json()).features)
+    }
+  } catch (error) { logError('conversation', 'music_feature_cache_unavailable', error) }
+  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: request.conditions, excluded: request.excludeUris, preferred: request.preferredUris })
+  return { candidates: ranked.slice(0, 50).map((entry) => entry.track), evidence: ranked[0]?.evidence ?? null }
 }
 
 function logUserEvent(message: RuntimeRequest & { target?: string }) {
