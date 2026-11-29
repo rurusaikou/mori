@@ -28,6 +28,12 @@ test('recommendation preserves exclusions from the actual state and not arbitrar
   assert.deepEqual(validateMusicActionPolicy(recommendation(), state).parameters, { query: '', excludeUris: ['spotify:track:a'] })
   assert.equal(validateMusicActionPolicy(recommendation({ excludeUris: ['spotify:track:invented'] }), state).status, 'REJECTED')
 })
+test('open recommendation can start playback without a current track while NEXT cannot', () => {
+  const idle = { ...state, userMessage: '随便放一首', currentTrack: null, playbackState: { status: 'none', availability: 'ready', currentTrack: null } }
+  const recommend = recommendation({ authorizationQuote: idle.userMessage, excludeCurrentTrack: false })
+  assert.deepEqual(validateMusicActionPolicy(recommend, idle).parameters, { query: '', excludeUris: [] })
+  assert.equal(validateMusicActionPolicy(control('NEXT', idle.userMessage), idle).code, 'NO_CURRENT_TRACK')
+})
 test('accepted proposal must still exist and preserves its original query', () => {
   const call = recommendation({ authorizationSource: 'ACCEPTED_PROPOSAL', query: '模型另造的条件', authorizationQuote: '行' })
   const input = { ...state, userMessage: '行' }

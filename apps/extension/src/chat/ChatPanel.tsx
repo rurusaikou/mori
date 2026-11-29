@@ -20,17 +20,21 @@ export function ChatPanel({ messages, onSend, sending, sendError, streamingText 
   const conversationRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const wasSending = useRef(sending)
+  const streamedThisTurn = useRef(false)
   const [revealingId, setRevealingId] = useState<string | null>(null)
   const visibleMessages = useMemo(() => messages.filter((message) => message.text?.trim()), [messages])
 
   useEffect(() => {
-    // The API buffers model deltas until the final answer passes fact validation. Those verified
-    // deltas can arrive in one browser frame, so rendering them directly flashes the whole answer.
-    // Always reveal the newly persisted Mori message at a controlled visual pace instead. History
-    // is not replayed because this only runs on the sending -> completed transition.
+    if (streamingText) streamedThisTurn.current = true
+  }, [streamingText])
+
+  useEffect(() => {
+    // A provider without streaming support falls back to the local typewriter. A genuinely
+    // streamed turn is already visible and must not replay after the persisted message arrives.
     if (wasSending.current && !sending) {
       const latest = [...visibleMessages].reverse().find((message) => message.role === 'mori')
-      if (latest) setRevealingId(latest.id)
+      if (latest && !streamedThisTurn.current) setRevealingId(latest.id)
+      streamedThisTurn.current = false
     }
     wasSending.current = sending
   }, [sending, visibleMessages])
@@ -69,8 +73,10 @@ export function ChatPanel({ messages, onSend, sending, sendError, streamingText 
           }} onComplete={() => setRevealingId(null)} /> : message.text}
         </p>)
         : <p className="mori">今天心情怎么样？</p>}
-      {sending && <p className="mori thinking" aria-label={streamingText ? 'Mori 正在整理回复' : 'Mori 正在思考'}>
-        <><span>{streamToolName ? toolStatus(streamToolName) : streamingText ? '正在整理回复' : '正在想'}</span><i /><i /><i /></>
+      {sending && <p className="mori thinking" aria-label={streamingText ? 'Mori 正在回复' : 'Mori 正在思考'}>
+        {streamingText
+          ? <>{streamingText}<span className="typing-caret" aria-hidden="true">▍</span></>
+          : <><span>{streamToolName ? toolStatus(streamToolName) : '正在想'}</span><i /><i /><i /></>}
       </p>}
       {sendError && <p className="chat-error" role="alert">{sendError}</p>}
     </div>

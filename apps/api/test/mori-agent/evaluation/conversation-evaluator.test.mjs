@@ -11,6 +11,9 @@ test('evaluation set covers every Mori main-chain module and historical bad-case
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'interjection-does-not-repeat-action'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'exact-track-correction'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'accept-pending-proposal'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'implicit-stop-while-playing'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'implicit-stop-without-playback'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'open-play-without-current-track'))
 })
 
 test('rubric rejects unsupported claims without pretending to prove semantic correctness', () => {

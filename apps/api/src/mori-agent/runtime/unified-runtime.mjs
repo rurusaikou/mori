@@ -51,7 +51,7 @@ const TOOL_PARAMETERS = {
   },
 }
 
-const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 负责判断当前轮的语义授权：明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或含糊表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。没有听歌请求但想建议音乐时，使用不执行播放的 propose_music；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。'
+const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。没有听歌请求但想建议音乐时，使用不执行播放的 propose_music；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。'
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -95,13 +95,14 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
 function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }) {
   const { musicSearchMode } = validateRuntimeOptions(options)
   let safeTools = {}
-  const record = (state, type, data) => {
-    capabilityStage(logRun, `agent_${type.toLowerCase()}`, data)
-    return agentStep(state.runId, type, data)
-  }
+  // Trace is returned for programmatic diagnosis. Capability logs already have explicit,
+  // summarized stages for these nodes; mirroring every Trace step produced duplicate empty-looking
+  // lines such as context_ready/context and model_response/agent_response.
+  const traceStep = (state, type, data) => agentStep(state.runId, type, data)
 
   return {
     async context(state) {
+      const contextStartedAt = Date.now()
       const agentState = createAgentState(state.input)
       const [relevantMemory, persona] = await Promise.all([
         prepareRelevantMemory(agentState, options),
@@ -140,12 +141,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         currentTrack: agentState.currentTrack, previousTrack: agentState.playbackState.previousTrack,
         relevantMemoryCount: relevantMemory.matches.length, tools: toolDefinitions.map((tool) => tool.name),
         contextBudget: built.budget,
+        contextPreparationMs: Date.now() - contextStartedAt,
       })
       return {
         // Prompt messages 和预算是本次模型调用资料，不是产品 Conversation Context。
         // 分开保存可避免动作回写和客户端状态携带一份重复 Prompt。
         agentState, context, messages, toolDefinitions,
-        trace: [record(state, 'UNIFIED_CONTEXT', {
+        trace: [traceStep(state, 'UNIFIED_CONTEXT', {
           messageRoles: messages.map(({ role }) => role), topic: agentState.conversationState.activeTopic,
           currentTrack: agentState.currentTrack, toolNames: toolDefinitions.map((tool) => tool.name),
         })],
@@ -154,12 +156,28 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
 
     async agent(state) {
       logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
-      const request = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', signal }
-      // Buffer the provisional text until the action decision and output boundary are known.
+      const modelStartedAt = Date.now()
+      let firstDeltaAt = null
+      const request = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
+      capabilityStage(logRun, 'agent_unified_model_started', {
+        modelCalls: logRun.modelCalls, messageCount: state.messages.length,
+        promptChars: state.messages.reduce((sum, message) => sum + String(message.content ?? '').length, 0),
+        toolCount: state.toolDefinitions.length, maxTokens: request.maxTokens,
+      })
+      // Forward model deltas immediately for a real visual stream. The accumulated copy is still
+      // used for final fact validation; if validation changes the answer, emitVerifiedText resets
+      // the provisional text before publishing the corrected result.
       const chunks = []
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
         ? await agentLlm.stream(request, (event) => {
-          if (event.type === 'text_delta') chunks.push(event.delta)
+          if (event.type === 'text_delta') {
+            if (firstDeltaAt === null) {
+              firstDeltaAt = Date.now()
+              capabilityStage(logRun, 'agent_unified_first_delta', { ttftMs: firstDeltaAt - modelStartedAt })
+            }
+            chunks.push(event.delta)
+            onStreamEvent({ type: 'delta', text: event.delta })
+          }
         })
         : await agentLlm(request)
       logRun.model = response.model
@@ -172,6 +190,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         toolCalls: firstResponse.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args })),
         playbackFactIssue: playbackIssue,
         tokenUsage: response.tokenUsage, modelCalls: logRun.modelCalls,
+        modelLatencyMs: Date.now() - modelStartedAt,
+        ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
+        streamed: firstDeltaAt !== null,
       })
       return {
         firstResponse, model: response.model, tokenUsage: response.tokenUsage,
@@ -182,7 +203,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         context: firstResponse.toolCalls.length || !state.context.conversationState.pendingProposal
           ? state.context
           : { ...state.context, conversationState: { ...state.context.conversationState, pendingProposal: null } },
-        trace: [record(state, 'UNIFIED_AGENT_RESPONSE', { content: firstResponse.content, toolCalls: firstResponse.toolCalls })],
+        trace: [traceStep(state, 'UNIFIED_AGENT_RESPONSE', { content: firstResponse.content, toolCalls: firstResponse.toolCalls })],
       }
     },
 
@@ -300,12 +321,27 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
 
     async finalResponse(state) {
       logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
-      const request = { messages: state.messages, tools: [], toolChoice: 'none', signal }
-      // Buffer the provisional text until the action decision and output boundary are known.
+      const modelStartedAt = Date.now()
+      let firstDeltaAt = null
+      const request = { messages: state.messages, tools: [], toolChoice: 'none', maxTokens: 500, signal }
+      capabilityStage(logRun, 'agent_unified_model_started', {
+        phase: 'read_only_tool_final_response', modelCalls: logRun.modelCalls,
+        messageCount: state.messages.length, maxTokens: request.maxTokens,
+      })
+      // Read-only Tool answers stream live too; the final validator can reset and replace them.
       const chunks = []
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
         ? await agentLlm.stream(request, (event) => {
-          if (event.type === 'text_delta') chunks.push(event.delta)
+          if (event.type === 'text_delta') {
+            if (firstDeltaAt === null) {
+              firstDeltaAt = Date.now()
+              capabilityStage(logRun, 'agent_unified_first_delta', {
+                phase: 'read_only_tool_final_response', ttftMs: firstDeltaAt - modelStartedAt,
+              })
+            }
+            chunks.push(event.delta)
+            onStreamEvent({ type: 'delta', text: event.delta })
+          }
         })
         : await agentLlm(request)
       logRun.model = response.model
@@ -321,6 +357,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         response: finalResponse,
         tools: state.toolResult?.observations?.map(({ call }) => call.name) ?? [],
         playbackFactIssue: playbackIssue, modelCalls: logRun.modelCalls,
+        modelLatencyMs: Date.now() - modelStartedAt,
+        ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
+        streamed: firstDeltaAt !== null,
       })
       if (state.action) capabilityStage(logRun, 'agent_planned_response', { response: finalResponse, plannedAction: state.action })
       return {
@@ -331,7 +370,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         context: state.context.conversationState.pendingProposal
           ? { ...state.context, conversationState: { ...state.context.conversationState, pendingProposal: null } }
           : state.context,
-        trace: [record(state, 'UNIFIED_FINAL_RESPONSE', { response: finalResponse })],
+        trace: [traceStep(state, 'UNIFIED_FINAL_RESPONSE', { response: finalResponse })],
       }
     },
   }
@@ -378,6 +417,7 @@ function safePublicReply(text) {
 }
 function emitVerifiedText(callback, chunks, text) {
   if (!callback) return
-  if (chunks.length && chunks.join('') === text) for (const chunk of chunks) callback({ type: 'delta', text: chunk })
-  else if (text) callback({ type: 'delta', text })
+  if (chunks.length && chunks.join('') === text) return
+  if (chunks.length) callback({ type: 'reset' })
+  if (text) callback({ type: 'delta', text })
 }

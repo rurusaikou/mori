@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createMoriAgent } from '../../../src/mori-agent/runtime/index.mjs'
 import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
 import { DEFAULT_CONTEXT_BUDGET } from '../../../src/mori-agent/context/context-budget.mjs'
+import { recentCapabilityLogs } from '../../../src/mori-agent/shared/logger.mjs'
 
 const base = {
   userMessage: '最近我很喜欢这首歌',
@@ -21,7 +22,7 @@ test('unified runtime uses persona context and preserves real conversation roles
   const runtime = createMoriAgent(async (value) => {
     request = value
     return { content: '这首歌最近让你很有感觉吗？', toolCalls: [], model: 'unified-test', tokenUsage: { total_tokens: 20 } }
-  }, { runtime: 'unified', persona: 'Mori 是自然、坦率的音乐伙伴。', logSource: 'test' })
+  }, { runtime: 'unified', persona: 'Mori 是自然、坦率的音乐伙伴。', musicSearchMode: 'library', logSource: 'test' })
   const result = await runtime.execute(base)
 
   assert.equal(result.success, true, result.error)
@@ -29,6 +30,12 @@ test('unified runtime uses persona context and preserves real conversation roles
   assert.deepEqual(request.messages.map((message) => message.role), ['system', 'user', 'assistant', 'user'])
   assert.match(request.messages[0].content, /Mori 是自然、坦率的音乐伙伴/)
   assert.match(request.messages[0].content, /当前歌曲：当前歌曲 — 歌手/)
+  assert.match(request.messages[0].content, /希望当前环境发生什么变化/)
+  assert.match(request.messages[0].content, /结合真实 playbackState/)
+  assert.match(request.messages[0].content, /没有 currentTrack 时不能用 NEXT 代替选歌/)
+  assert.match(request.tools.find((tool) => tool.name === 'recommend_music').description, /随便\/随机来一首/)
+  assert.match(request.tools.find((tool) => tool.name === 'playback_control').description, /相对当前歌曲前后导航/)
+  assert.equal(request.maxTokens, 500)
   assert.equal(request.messages[1].content, '昨天在日语课上聊了很久')
   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), true)
 })
@@ -46,6 +53,18 @@ test('unified runtime forwards direct response deltas to the stream callback', a
 
   assert.equal(result.finalResponse, '你好，我在。')
   assert.deepEqual(events, [{ type: 'delta', text: '你好，' }, { type: 'delta', text: '我在。' }])
+})
+
+test('unified runtime keeps Trace steps without duplicating them as capability log stages', async () => {
+  const runtime = createMoriAgent(async () => ({ content: '好。', toolCalls: [], model: 'unified-test', tokenUsage: null }), {
+    runtime: 'unified', persona: 'Mori Persona', logSource: 'test',
+  })
+  const result = await runtime.execute({ ...base, userMessage: '你好' })
+  const stages = recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId).map((entry) => entry.stage)
+  assert.ok(stages.includes('agent_unified_context_ready'))
+  assert.ok(stages.includes('agent_unified_model_response'))
+  assert.equal(stages.includes('agent_unified_context'), false)
+  assert.equal(stages.includes('agent_unified_agent_response'), false)
 })
 
 test('Context Builder keeps persona, memory, runtime facts, and historical music snapshots distinct', () => {
@@ -140,7 +159,7 @@ test('unified runtime clears provisional text before tool observation and stream
   const events = []
   await runtime.execute({ ...base, userMessage: '你记得日语课吗？' }, { onStreamEvent: (event) => events.push(event) })
 
-  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start', 'delta'])
+  assert.deepEqual(events.map((event) => event.type), ['delta', 'reset', 'tool_start', 'delta'])
   assert.equal(events.at(-1).text, '记得你刚上完日语课。')
 })
 

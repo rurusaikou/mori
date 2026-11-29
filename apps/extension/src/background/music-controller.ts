@@ -26,7 +26,14 @@ export class MusicController {
     const [saved, token, navigationQueue] = await Promise.all([extensionStorage.getPlayback(), extensionStorage.getToken(), extensionStorage.getNavigationQueue()])
     // Session snapshots may outlive a manual token removal or an extension update. Authentication
     // state wins so the UI never advertises a controllable player without credentials.
-    this.#state = token ? { ...INITIAL_PLAYBACK_STATE, ...(saved ?? {}) } : { ...INITIAL_PLAYBACK_STATE }
+    if (token) {
+      const restored = { ...INITIAL_PLAYBACK_STATE, ...(saved ?? {}) }
+      // needs-auth is an observation from an earlier provider attempt, not a durable account
+      // property. A persisted refresh token means the next provider call can refresh/revalidate
+      // credentials, so restoring the stale blocker would make Agent control fail before the same
+      // command that works from the player UI is even attempted.
+      this.#state = { ...restored, availability: restored.availability === 'needs-auth' ? 'ready' : restored.availability }
+    } else this.#state = { ...INITIAL_PLAYBACK_STATE }
     // Session storage survives service-worker suspension but not a browser session. Restore the
     // Saved Tracks navigation context without turning it into a durable user preference.
     this.#navigationQueue = token ? navigationQueue : []

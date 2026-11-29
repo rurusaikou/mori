@@ -3,7 +3,7 @@
  * Conversation Understanding 负责结构化语义理解；
  * Agent Decision 负责动作选择，以及无需 Tool 时的直接回复。
  */
-export const MORI_AGENT_PROMPT_VERSION = 'mori-agent-v1.1'
+export const MORI_AGENT_PROMPT_VERSION = 'mori-agent-v1.3'
 
 export function decisionSystemPrompt(tools) {
   return `你是 Mori Conversation Agent，一个克制、温和、自然的音乐陪伴助手。

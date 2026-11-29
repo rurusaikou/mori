@@ -94,6 +94,8 @@ function describeStage(entry) {
     agent_action_authorized: () => `${identity}：动作策略校验通过（未执行）。${readable(eventData(entry))}。`,
     agent_action_authorization_rejected: () => `${identity}：动作未创建。${readable(eventData(entry))}。`,
     agent_unified_model_response: () => `${identity}：Unified 模型决策完成。${readable(eventData(entry))}。`,
+    agent_unified_model_started: () => `${identity}：开始 Unified 模型调用。${readable(eventData(entry))}。`,
+    agent_unified_first_delta: () => `${identity}：收到 Unified 模型首个文本增量。${readable(eventData(entry))}。`,
     agent_unified_tool_observed: () => `${identity}：Unified Tool 观察结果。${readable(eventData(entry))}。`,
     agent_unified_final_response: () => `${identity}：读取型 Tool 收尾模型完成。${readable(eventData(entry))}。`,
     agent_planned_response: () => `${identity}：服务端过渡文案（非用户最终回复）：${quoted(entry.response)}；待执行动作：${readable(entry.plannedAction)}。`,

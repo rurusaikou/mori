@@ -22,6 +22,15 @@ test('distinguishes evidence provenance from action policy authorization', () =>
   assert.match(line, /不代表再次判断用户意图/)
 })
 
+test('makes Unified model latency and first-token latency directly observable', () => {
+  const started = formatCapabilityLogLine({ timestamp: '2026-11-29T03:21:29.000Z', runId: 'latency-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.2', stage: 'agent_unified_model_started', promptChars: 4890, toolCount: 8, maxTokens: 500 })
+  const first = formatCapabilityLogLine({ timestamp: '2026-11-29T03:21:31.000Z', runId: 'latency-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.2', stage: 'agent_unified_first_delta', ttftMs: 2012 })
+  assert.match(started, /开始 Unified 模型调用/)
+  assert.match(started, /"promptChars":4890/)
+  assert.match(first, /首个文本增量/)
+  assert.match(first, /"ttftMs":2012/)
+})
+
 test('formats agent tool stages as readable Chinese text', () => {
   const line = formatCapabilityLogLine({ timestamp: '2026-11-09T12:00:00.000Z', runId: 'agent-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v0.2', model: 'test', stage: 'agent_tool_call', name: 'search_memory' })
   assert.match(line, /Agent 选择调用 Tool/)
