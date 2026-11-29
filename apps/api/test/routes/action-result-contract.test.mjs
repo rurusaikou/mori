@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateActionResult } from '../../src/routes/action-result-contract.mjs'
+import { actionResultSignature, classifyActionResult, validateActionResult } from '../../src/routes/action-result-contract.mjs'
 const a = { uri: 'spotify:track:a', title: 'A', artist: 'Singer' }
 const b = { uri: 'spotify:track:b', title: 'B', artist: 'Singer' }
 const pending = { exchangeId: 'exchange', runId: 'run', expiresAt: 2000, lifecycle: 'DISPATCHED', action: { actionId: 'action', type: 'music_request', intent: 'SEARCH', excludeUris: [a.uri] }, input: { currentTrack: a } }
@@ -35,4 +35,20 @@ test('control success validates observed state and track change', () => {
   assert.equal(validate({ ...result, observedPlayback: { ...observed, isPlaying: false } }, control('PAUSE')), null)
   assert.ok(validate(result, control('NEXT')))
   assert.equal(validate({ ...result, observedPlayback: { ...observed, track: b } }, control('NEXT')), null)
+})
+
+test('terminal action results are idempotent while conflicting, expired and cross-run results are distinct', () => {
+  const terminal = { ...noMatch, resultVersion: 1, lifecycle: 'SETTLED', settledAt: 1400 }
+  const settled = { ...pending, lifecycle: 'SETTLED', resultSignature: actionResultSignature(terminal) }
+  assert.equal(classifyActionResult(terminal, settled, 1500).kind, 'DUPLICATE')
+  assert.equal(classifyActionResult({ ...terminal, finalResponse: '另一个结果' }, settled, 1500).statusCode, 409)
+  assert.equal(classifyActionResult(terminal, { ...pending, expiresAt: 1400 }, 1500).statusCode, 410)
+  assert.equal(classifyActionResult({ ...terminal, runId: 'other' }, pending, 1500).statusCode, 409)
+})
+
+test('v2 lifecycle and execution deadline are validated independently from token expiry', () => {
+  const v2 = { ...noMatch, resultVersion: 1, lifecycle: 'SETTLED', settledAt: 1400 }
+  assert.equal(validate(v2, { ...pending, action: { ...pending.action, executeBefore: 1450 } }), null)
+  assert.ok(validate({ ...v2, settledAt: 32_000 }, { ...pending, action: { ...pending.action, executeBefore: 1500 } }))
+  assert.equal(validate({ ...v2, outcome: 'TIMEOUT', lifecycle: 'TIMED_OUT', settledAt: 1600 }, { ...pending, action: { ...pending.action, executeBefore: 1500 } }), null)
 })

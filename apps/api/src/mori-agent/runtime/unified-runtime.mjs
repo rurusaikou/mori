@@ -228,6 +228,11 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
             const policy = validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
             if (policy.status === 'AUTHORIZED') {
               args = policy.parameters
+              // Evidence only proves that the action is grounded in an allowed source. Keep it
+              // separate from policy authorization so logs never imply a second semantic vote.
+              capabilityStage(logRun, 'agent_action_evidence_validated', {
+                tool: call.name, source: policy.source, authorizationQuote: policy.evidence,
+              })
               if (call.name === 'recommend_music') {
                 // Durable, confirmed track-specific memories only; no inference from one skip.
                 const facts = state.context.relevantMemory?.matches ?? []

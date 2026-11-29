@@ -61,5 +61,11 @@ function memoryItem(value, index) { object(value, `fakeMemory[${index}]`); retur
 
 function normalizeMusicAction(value) {
   if (!value || !['music_request','playback_control'].includes(value.type) || !['SUCCESS','NO_MATCH','EXECUTION_FAILED','TIMEOUT','CANCELLED'].includes(value.outcome)) return null
-  return { actionId: String(value.actionId ?? '').slice(0,100), type: value.type, intent: ['SEARCH','RECOMMEND'].includes(value.intent) ? value.intent : undefined, query: typeof value.query === 'string' ? value.query.slice(0,500) : undefined, command: ['PAUSE','RESUME','NEXT','PREVIOUS'].includes(value.command) ? value.command : undefined, outcome: value.outcome, selectedTrack: optionalTrack(value.selectedTrack), recommendationEvidence: normalizeRecommendationEvidence(value.recommendationEvidence) }
+  return { actionId: String(value.actionId ?? '').slice(0,100), type: value.type, intent: ['SEARCH','RECOMMEND'].includes(value.intent) ? value.intent : undefined, query: typeof value.query === 'string' ? value.query.slice(0,500) : undefined, command: ['PAUSE','RESUME','NEXT','PREVIOUS'].includes(value.command) ? value.command : undefined, outcome: value.outcome, selectedTrack: optionalTrack(value.selectedTrack), observedPlayback: normalizeObservedPlayback(value.observedPlayback), recommendationEvidence: normalizeRecommendationEvidence(value.recommendationEvidence) }
+}
+
+function normalizeObservedPlayback(value) {
+  if (value == null) return null
+  if (!value || typeof value !== 'object' || typeof value.isPlaying !== 'boolean' || !Number.isFinite(value.observedAt)) return null
+  return { track: optionalTrack(value.track), isPlaying: value.isPlaying, availability: typeof value.availability === 'string' ? value.availability : 'unknown', observedAt: value.observedAt }
 }

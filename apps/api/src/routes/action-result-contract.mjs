@@ -5,10 +5,46 @@ const trackValid = (track) => track === null || (track && typeof track.uri === '
 
 const observationValid = (value) => value === null || Boolean(value && trackValid(value.track) && typeof value.isPlaying === 'boolean' && (!value.isPlaying || value.track) && Number.isFinite(value.observedAt))
 
+export function actionResultSignature(input) {
+  return JSON.stringify(canonical({
+    actionId: input?.actionId, exchangeId: input?.exchangeId, runId: input?.runId,
+    resultVersion: input?.resultVersion ?? 1, lifecycle: input?.lifecycle,
+    outcome: input?.outcome, selectedTrack: input?.selectedTrack ?? null,
+    observedPlayback: input?.observedPlayback ?? null, observedBefore: input?.observedBefore ?? null,
+    recommendationEvidence: input?.recommendationEvidence ?? null, errorCode: input?.errorCode ?? null,
+    finalResponse: input?.finalResponse, settledAt: input?.settledAt,
+  }))
+}
+
+/** Classify transport/lifecycle conflicts before validating the business result payload. */
+export function classifyActionResult(input, pending, now = Date.now()) {
+  if (!pending) return { kind: 'INVALID', statusCode: 400, error: 'Unknown action result token' }
+  if (pending.exchangeId !== input?.exchangeId || pending.runId !== input?.runId || pending.action.actionId !== input?.actionId) {
+    return { kind: 'CONFLICT', statusCode: 409, error: 'Action result identity mismatch' }
+  }
+  const signature = actionResultSignature(input)
+  if (pending.lifecycle === 'SETTLED') {
+    return pending.resultSignature === signature
+      ? { kind: 'DUPLICATE', statusCode: 200, signature }
+      : { kind: 'CONFLICT', statusCode: 409, error: 'Action already settled with a different result' }
+  }
+  if (pending.lifecycle === 'PROCESSING_RESULT') return { kind: 'CONFLICT', statusCode: 409, error: 'Action result is already being processed' }
+  if (pending.expiresAt <= now) return { kind: 'EXPIRED', statusCode: 410, error: 'Action result token expired' }
+  if (pending.lifecycle !== 'DISPATCHED') return { kind: 'CONFLICT', statusCode: 409, error: 'Action is not awaiting a result' }
+  return { kind: 'ACCEPT', statusCode: 200, signature }
+}
+
 export function validateActionResult(input, pending, now = Date.now()) {
   if (!pending || pending.lifecycle !== 'DISPATCHED' || pending.expiresAt <= now) return 'Action expired, unknown or already being processed'
   if (pending.exchangeId !== input?.exchangeId || pending.runId !== input?.runId || pending.action.actionId !== input?.actionId) return 'Action result identity mismatch'
-  if (input.lifecycle !== 'FINISHED' || !OUTCOMES.has(input.outcome) || input.status !== (input.outcome === 'SUCCESS' ? 'COMPLETED' : 'FAILED') || typeof input.finalResponse !== 'string' || !input.finalResponse.trim()) return 'Invalid action terminal status'
+  const v2 = input.resultVersion === 1
+  const expectedLifecycle = input.outcome === 'TIMEOUT' ? 'TIMED_OUT' : input.outcome === 'CANCELLED' ? 'CANCELLED' : 'SETTLED'
+  const lifecycleValid = v2 ? input.lifecycle === expectedLifecycle : input.lifecycle === 'FINISHED'
+  const legacyStatusValid = input.status === undefined || input.status === (input.outcome === 'SUCCESS' ? 'COMPLETED' : 'FAILED')
+  if (!lifecycleValid || !OUTCOMES.has(input.outcome) || !legacyStatusValid || typeof input.finalResponse !== 'string' || !input.finalResponse.trim()) return 'Invalid action terminal status'
+  if (v2 && (!Number.isFinite(input.settledAt) || input.settledAt > now + 30_000)) return 'Invalid action settlement time'
+  if (v2 && ['SUCCESS', 'NO_MATCH', 'EXECUTION_FAILED'].includes(input.outcome)
+    && Number.isFinite(pending.action.executeBefore) && input.settledAt > pending.action.executeBefore + 30_000) return 'Action result arrived after its execution deadline'
   if (!trackValid(input.selectedTrack)) return 'Invalid selected track'
   const observed = input.observedPlayback
   if (!observationValid(observed) || (input.observedBefore !== undefined && !observationValid(input.observedBefore))) return 'Invalid playback observation'
@@ -30,4 +66,10 @@ export function validateActionResult(input, pending, now = Date.now()) {
     if (input.outcome === 'SUCCESS' && (!input.selectedTrack || !observed?.isPlaying || observed.track?.uri !== input.selectedTrack.uri)) return 'Music success requires confirmed selected track playback'
   } else return 'Unknown action type'
   return null
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
 }

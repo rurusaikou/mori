@@ -15,6 +15,12 @@ test('artist, title, album, combined entities, live versions and generic Han con
   assert.deepEqual(exactSearchMatches(tracks,'身骑白马 徐佳莹',{title:'身骑白马',artist:'徐佳莹',album:null,version:'现场版'}).map(t=>t.uri),['c'])
   assert.ok(musicQueryVariants('张学友').includes('張學友'))
 })
+test('conservative fuzzy matching tolerates a small name typo without broad substring matches', () => {
+  assert.deepEqual(exactSearchMatches(tracks,'身骑白吗').map(t=>t.uri),['a','c'])
+  assert.deepEqual(exactSearchMatches(tracks,'徐佳瑛').map(t=>t.uri),['a','b','c'])
+  assert.deepEqual(exactSearchMatches(tracks,'徐佳').map(t=>t.uri),[])
+  assert.deepEqual(exactSearchMatches(tracks,'东京人寿').map(t=>t.uri),[])
+})
 test('exclude before choosing a library result; remote fallback only when needed', async () => {
   const remote = { ...tracks[0], uri:'remote' }
   let calls=0

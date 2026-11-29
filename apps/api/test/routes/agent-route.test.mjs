@@ -22,6 +22,9 @@ test('archives a client action as pending and replaces it with the confirmed fin
   assert.match(initial.body.exchangeId, /^[0-9a-f-]{36}$/u)
   assert.match(initial.body.actionResultToken, /^[0-9a-f-]{36}$/u)
   assert.match(initial.body.action.actionId, /^[0-9a-f-]{36}$/u)
+  assert.equal(initial.body.action.contractVersion, 2)
+  assert.equal(initial.body.action.actionType, 'PLAYBACK_CONTROL')
+  assert.deepEqual(initial.body.action.parameters, { command: 'NEXT' })
   assert.equal(initial.body.action.lifecycle, 'DISPATCHED')
   assert.equal(writes.find((item) => item.role === 'assistant').status, 'pending')
   assert.equal(writes.find((item) => item.role === 'assistant').content, '正在切换。')
@@ -34,20 +37,25 @@ test('archives a client action as pending and replaces it with the confirmed fin
   })
   assert.equal(rejected.status, 400)
 
-  const confirmed = await call(route, '/agent/action-result', {
+  const confirmedPayload = {
     exchangeId: initial.body.exchangeId,
     runId: 'run-1',
     actionResultToken: initial.body.actionResultToken,
-    actionId: initial.body.action.actionId, lifecycle: 'FINISHED', outcome: 'SUCCESS', selectedTrack: null,
+    actionId: initial.body.action.actionId, resultVersion: 1, lifecycle: 'SETTLED', outcome: 'SUCCESS', selectedTrack: null,
     observedPlayback: { track: { uri: 'spotify:track:b', title: 'B', artist: '歌手 B' }, isPlaying: true, observedAt: Date.now() },
+    settledAt: Date.now(),
     finalResponse: '切到下一首。',
     status: 'COMPLETED',
     currentTrack: { uri: 'spotify:track:b', title: 'B', artist: '歌手 B' },
     timeZone: 'Asia/Tokyo',
-  })
+  }
+  const confirmed = await call(route, '/agent/action-result', confirmedPayload)
   assert.equal(confirmed.status, 200)
-  const duplicate = await call(route, '/agent/action-result', { exchangeId: initial.body.exchangeId, actionResultToken: initial.body.actionResultToken, actionId: initial.body.action.actionId, runId: 'run-1' })
-  assert.equal(duplicate.status, 400)
+  const duplicate = await call(route, '/agent/action-result', confirmedPayload)
+  assert.equal(duplicate.status, 200)
+  assert.equal(duplicate.body.duplicate, true)
+  const conflict = await call(route, '/agent/action-result', { ...confirmedPayload, finalResponse: '冲突结果' })
+  assert.equal(conflict.status, 409)
   const final = writes.at(-1)
   assert.equal(final.exchangeId, initial.body.exchangeId)
   assert.equal(final.role, 'assistant')
@@ -64,7 +72,8 @@ test('archives a client action as pending and replaces it with the confirmed fin
   assert.equal(actionResultLog.exchangeId, initial.body.exchangeId)
   const visibleResponseLog = recentCapabilityLogs().findLast((entry) => entry.runId === 'run-1' && entry.stage === 'agent_user_visible_response')
   assert.equal(visibleResponseLog.response, '切到下一首。')
-  assert.equal(visibleResponseLog.status, 'COMPLETED')
+  assert.equal(visibleResponseLog.lifecycle, 'SETTLED')
+  assert.equal(visibleResponseLog.outcome, 'SUCCESS')
 })
 
 test('starts post-turn memory only after a direct final response is archived', async () => {
@@ -83,6 +92,21 @@ test('starts post-turn memory only after a direct final response is archived', a
   assert.equal(processed[0].userMessage.status, 'completed')
   assert.equal(processed[0].assistantMessage.status, 'completed')
   assert.equal(writes.at(-1).content, '我记住你说的重点了。')
+})
+
+test('v2 dispatch exposes independent search and recommendation parameter contracts', async () => {
+  const actions = [
+    { type: 'music_request', intent: 'SEARCH', query: '歌名', excludeUris: ['old'], target: { title: '歌名', artist: null, album: null, version: null } },
+    { type: 'music_request', intent: 'RECOMMEND', query: '适合通勤', excludeUris: ['old'], conditions: { target: null, features: null }, preferredUris: ['liked'] },
+  ]
+  const productAgent = { execute: async () => ({ success: true, finalResponse: '交给播放器确认。', action: actions.shift(), meta: { runId: `run-${actions.length}` } }) }
+  const route = createAgentRoutes({ productAgent, playgroundAgent: productAgent })
+  const search = await call(route, '/agent/run', { userMessage: '找歌' })
+  const recommend = await call(route, '/agent/run', { userMessage: '推荐' })
+  assert.equal(search.body.action.actionType, 'MUSIC_SEARCH')
+  assert.deepEqual(Object.keys(search.body.action.parameters).sort(), ['excludeUris', 'query', 'target'])
+  assert.equal(recommend.body.action.actionType, 'MUSIC_RECOMMEND')
+  assert.deepEqual(Object.keys(recommend.body.action.parameters).sort(), ['conditions', 'excludeUris', 'preferredUris', 'query'])
 })
 
 test('streams Agent progress and then sends the ordinary final result event', async () => {

@@ -6,6 +6,16 @@ export function normalizeMusicSearchText(value) {
 }
 
 const compact = (value) => normalizeMusicSearchText(value).replace(/[\p{P}\p{Z}\s]/gu, '')
+// Catalog names occasionally differ by one character after transcription or user input. Keep
+// fuzzy matching deliberately narrow: one/two-character names stay exact, and longer names allow at most
+// one edit (two only for names of eight or more characters). This is generic identity matching,
+// not an artist alias table or semantic guess.
+const closeName = (left, right) => {
+  if (!left || !right) return false
+  if (left === right) return true
+  const max = Math.min(left.length, right.length) >= 8 ? 2 : Math.min(left.length, right.length) >= 3 ? 1 : 0
+  return max > 0 && Math.abs(left.length - right.length) <= max && editDistanceWithin(left, right, max)
+}
 const available = (track) => Boolean(track?.uri && track.title?.trim() && track.artist?.trim() && track.isPlayable !== false)
 const artistNames = (track) => [track.artist, ...String(track.artist ?? '').split(/、|\s+&\s+|\s+feat\.\s+/iu)].flatMap((name) => {
   const parenthetical = name.match(/^(.+?)\s*\(([^()]+)\)$/u)
@@ -30,9 +40,9 @@ export function matchesMusicTarget(track, target) {
   const artist = compact(target.artist)
   const album = compact(target.album)
   const version = versionKey(target.version)
-  if (title && title !== compact(track.title) && title !== compact(searchableBaseTitle(track.title))) return false
-  if (artist && !artistNames(track).some((name) => compact(name) === artist)) return false
-  if (album && compact(track.album) !== album) return false
+  if (title && ![compact(track.title), compact(searchableBaseTitle(track.title))].some((name) => closeName(title, name))) return false
+  if (artist && !artistNames(track).some((name) => closeName(compact(name), artist))) return false
+  if (album && !closeName(compact(track.album), album)) return false
   if (version) {
     // An explicitly requested version must be supported by actual title/album metadata.
     const metadata = compact(`${track.title} ${track.album ?? ''}`)
@@ -63,6 +73,9 @@ export function exactSearchMatches(tracks, query, target = null) {
       else if (artists.includes(key)) score = 90
       else if (album && key === album) score = 85
       else if (artists.some((artist) => [fullTitle, baseTitle, album].filter(Boolean).some((name) => key === `${artist}${name}` || key === `${name}${artist}`))) score = 95
+      else if ([fullTitle, baseTitle].some((name) => closeName(key, name))) score = 72
+      else if (artists.some((name) => closeName(key, name))) score = 70
+      else if (album && closeName(key, album)) score = 68
     }
     return { track, index, score }
   }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || a.index - b.index).map(({ track }) => track)
@@ -84,4 +97,19 @@ export function musicQueryVariants(query, target = null) {
   const entities = target ? [target.title, target.artist, target.album, target.version].filter(Boolean).join(' ') : ''
   const text = (entities || query || '').trim()
   return [...new Set([text, toSimplified(text), toTraditional(text)].filter(Boolean))]
+}
+
+function editDistanceWithin(left, right, max) {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= left.length; i++) {
+    const current = [i]
+    let rowMin = current[0]
+    for (let j = 1; j <= right.length; j++) {
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1))
+      rowMin = Math.min(rowMin, current[j])
+    }
+    if (rowMin > max) return false
+    previous = current
+  }
+  return previous[right.length] <= max
 }

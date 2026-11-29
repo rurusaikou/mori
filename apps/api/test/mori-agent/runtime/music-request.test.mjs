@@ -31,10 +31,11 @@ test('feedback resolves track identity, validates evidence, and preserves durabl
   assert.equal(discussion.at(-1).track.uri,'b')
 })
 test('action facts remain separate from conversation text and support follow-up explanation',()=>{
-  const state=createAgentState({userMessage:'为什么是这首',currentTrack:track,conversationHistory:[{role:'assistant',content:'找到啦',playbackTrack:track,musicAction:{actionId:'x',type:'music_request',intent:'RECOMMEND',outcome:'SUCCESS',selectedTrack:track,recommendationEvidence:{method:'LIBRARY_RANKING',source:'user_library',candidateCount:2,reasons:['来自个人曲库'],matchedFeatures:[],missingFeatures:['bpm']}}}]})
+  const state=createAgentState({userMessage:'为什么是这首',currentTrack:track,conversationHistory:[{role:'assistant',content:'找到啦',playbackTrack:track,musicAction:{actionId:'x',type:'music_request',intent:'RECOMMEND',outcome:'SUCCESS',selectedTrack:track,observedPlayback:{track,isPlaying:true,availability:'ready',observedAt:Date.parse('2026-11-29T00:00:00.000Z')},recommendationEvidence:{method:'LIBRARY_RANKING',source:'user_library',candidateCount:2,reasons:['来自个人曲库'],matchedFeatures:[],missingFeatures:['bpm']}}}]})
   const built=buildMoriContext({persona:'Mori',state,relevantMemory:{matches:[]}})
   assert.equal(built.messages[1].content,'找到啦')
   assert.match(built.system,/推荐实际依据：来自个人曲库/)
   assert.match(built.system,/未测量目标=bpm/)
+  assert.match(built.system,/动作后的真实播放观察：playing/)
   assert.match(built.system,/发言时播放：歌曲甲/)
 })

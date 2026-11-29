@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { json, readRequestJson } from '../http.mjs'
 import { capabilityStage } from '../mori-agent/shared/logger.mjs'
-import { validateActionResult } from './action-result-contract.mjs'
+import { classifyActionResult, validateActionResult } from './action-result-contract.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
 const contentTypes = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' }
@@ -84,9 +84,9 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     // 调用 action-result 时才回收，从而让长期运行的 API 进程积累失效记录。
     if (result.success && result.action && memory.pendingActionResults) pruneExpiredActionResults(memory.pendingActionResults)
     const actionResultToken = result.success && result.action && memory.pendingActionResults && !abortController?.signal.aborted ? randomUUID() : null
-    const action = actionResultToken ? { ...result.action, actionId: randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 } : result.action
+    const action = actionResultToken ? dispatchedAction(result.action) : result.action
     if (actionResultToken) {
-      capabilityStage(correlatedLogRun, 'agent_action_dispatched', { actionId: action.actionId, actionType: action.type, policyStatus: action.policyStatus, lifecycle: action.lifecycle })
+      capabilityStage(correlatedLogRun, 'agent_action_dispatched', { actionId: action.actionId, actionType: action.actionType, policyStatus: action.policyStatus, lifecycle: action.lifecycle, executeBefore: action.executeBefore, resultTokenExpiresAt: action.expiresAt })
       memory.pendingActionResults.set(actionResultToken, {
         exchangeId,
         action,
@@ -98,6 +98,7 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
         model: result.meta?.model ?? 'unknown',
         requestId,
         expiresAt: action.expiresAt,
+        purgeAt: action.expiresAt + 24 * 60 * 60 * 1000,
       })
     }
     if (archive) {
@@ -155,8 +156,15 @@ async function storeActionResult(request, response, memory) {
   let claimed = null
   try {
     const input = await readRequestJson(request)
-    pruneExpiredActionResults(memory.pendingActionResults)
     const pending = typeof input?.actionResultToken === 'string' ? memory.pendingActionResults.get(input.actionResultToken) : null
+    const disposition = classifyActionResult(input, pending)
+    if (disposition.kind === 'DUPLICATE') {
+      json(request, response, 200, { success: true, duplicate: true }); return
+    }
+    if (disposition.kind !== 'ACCEPT') {
+      if (disposition.kind === 'EXPIRED' && pending) pending.lifecycle = 'EXPIRED'
+      json(request, response, disposition.statusCode, { success: false, error: disposition.error }); return
+    }
     const issue = validateActionResult(input, pending)
     if (issue) { json(request, response, 400, { success: false, error: issue }); return }
     // 在任何 await 之前认领回写；同一 token 的并发请求不能重复写入归档或触发 Memory。
@@ -175,7 +183,7 @@ async function storeActionResult(request, response, memory) {
     } : null
     if (routeLogRun) {
       capabilityStage(routeLogRun, 'agent_action_result_received', { exchangeId: input.exchangeId, actionId: input.actionId, lifecycle: input.lifecycle, outcome: input.outcome, status: input.status, selectedTrack: input.selectedTrack, recommendationEvidence: input.recommendationEvidence ?? null, currentTrack: observedTrack, observedPlayback: input.observedPlayback, errorCode: input.errorCode ?? null })
-      capabilityStage(routeLogRun, 'agent_user_visible_response', { exchangeId: input.exchangeId, actionId: input.actionId, outcome: input.outcome, status: input.status, response: input.finalResponse.trim(), currentTrack: observedTrack })
+      capabilityStage(routeLogRun, 'agent_user_visible_response', { exchangeId: input.exchangeId, actionId: input.actionId, lifecycle: input.lifecycle, outcome: input.outcome, response: input.finalResponse.trim(), currentTrack: observedTrack })
     }
     if (memory.memoryRepository?.available && memory.memoryUserId) {
       const assistantMessage = await memory.memoryRepository.appendConversationMessage(conversationRecord({
@@ -191,7 +199,11 @@ async function storeActionResult(request, response, memory) {
         void memory.postTurnMemoryProcessor.process({ input: completedInput, userMessage: pending.userMessage, assistantMessage, agentRunId: pending.runId }).catch(() => undefined)
       }
     }
-    memory.pendingActionResults.delete(input.actionResultToken)
+    // Keep the terminal signature until the result token expires. A network retry can then be
+    // acknowledged idempotently without archiving the assistant turn or running Memory twice.
+    pending.lifecycle = 'SETTLED'
+    pending.resultSignature = disposition.signature
+    pending.settledAt = Date.now()
     json(request, response, 200, { success: true })
   } catch (error) {
     if (claimed) claimed.lifecycle = 'DISPATCHED'
@@ -201,9 +213,13 @@ async function storeActionResult(request, response, memory) {
 
 function pruneExpiredActionResults(values) {
   for (const [token, value] of values) {
-    if (value.lifecycle === 'PROCESSING_RESULT' || value.expiresAt > Date.now()) continue
-    values.delete(token)
-    capabilityStage({ runId: value.runId, capability: 'conversation_agent', promptVersion: value.promptVersion, model: value.model, requestId: value.requestId, exchangeId: value.exchangeId }, 'agent_action_expired', { actionId: value.action.actionId, outcome: 'TIMEOUT', reason: 'no_terminal_result_received' })
+    const now = Date.now()
+    if (value.lifecycle === 'PROCESSING_RESULT') continue
+    if ((value.purgeAt ?? value.expiresAt) <= now) { values.delete(token); continue }
+    if (value.expiresAt <= now && !['SETTLED', 'EXPIRED', 'CANCELLED', 'TIMED_OUT'].includes(value.lifecycle)) {
+      value.lifecycle = 'EXPIRED'
+      capabilityStage({ runId: value.runId, capability: 'conversation_agent', promptVersion: value.promptVersion, model: value.model, requestId: value.requestId, exchangeId: value.exchangeId }, 'agent_action_expired', { actionId: value.action.actionId, lifecycle: 'EXPIRED', reason: 'result_token_expired_without_terminal_result' })
+    }
   }
 }
 
@@ -212,4 +228,11 @@ function conversationRecord(input, userId, exchangeId, role, status, createdAt) 
     ? { uri: input.currentTrack.uri ?? `local:${input.currentTrack.artist}:${input.currentTrack.title}`, title: input.currentTrack.title, artist: input.currentTrack.artist }
     : null
   return { userId, exchangeId, role, status, content: input.userMessage, track, timeZone: input.timeZone ?? 'UTC', createdAt }
+}
+
+function dispatchedAction(action) {
+  const common = { ...action, contractVersion: 2, actionId: randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }
+  if (action.type === 'playback_control') return { ...common, actionType: 'PLAYBACK_CONTROL', parameters: { command: action.command } }
+  if (action.intent === 'SEARCH') return { ...common, actionType: 'MUSIC_SEARCH', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.target ? { target: action.target } : {}) } }
+  return { ...common, actionType: 'MUSIC_RECOMMEND', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.conditions ? { conditions: action.conditions } : {}), ...(action.preferredUris ? { preferredUris: action.preferredUris } : {}) } }
 }

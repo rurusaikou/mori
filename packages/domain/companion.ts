@@ -20,6 +20,7 @@ export type MusicActionSummary = {
   command?: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'
   outcome: ActionOutcome
   selectedTrack: Pick<MusicTrack, 'uri' | 'title' | 'artist'> | null
+  observedPlayback?: ObservedPlayback | null
   recommendationEvidence?: RecommendationEvidence | null
 }
 

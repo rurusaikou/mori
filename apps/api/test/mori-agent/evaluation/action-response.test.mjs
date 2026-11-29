@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { completedActionResponse } from '../../../../extension/src/companion/action-response.mjs'
+import { completedActionResponse, failedActionResponse } from '../../../../extension/src/companion/action-response.mjs'
 
 const track = { uri: 'spotify:track:new', title: '身骑白马', artist: '徐佳莹' }
 
@@ -12,4 +12,10 @@ test('P2 confirmed playback responses use real facts and Mori natural voice', ()
 
 test('exact search failure never claims another track was selected', () => {
   assert.match(completedActionResponse({ type: 'music_request', intent: 'SEARCH' }, null), /没有找到你想听的歌曲/)
+})
+
+test('failed action responses stay natural without claiming an unconfirmed result', () => {
+  assert.match(failedActionResponse({ type: 'playback_control', command: 'NEXT' }, { outcome: 'TIMEOUT' }), /没有及时确认/)
+  assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED' }), /不把当前这首算作搜索结果/)
+  assert.doesNotMatch(failedActionResponse({ type: 'music_request', intent: 'RECOMMEND' }, { outcome: 'EXECUTION_FAILED' }), /已经|正在播放/u)
 })

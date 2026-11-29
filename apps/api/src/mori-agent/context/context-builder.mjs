@@ -37,6 +37,7 @@ function buildRuntimeContext(state) {
   const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction
   if (lastAction) {
     lines.push(`最近音乐动作：${lastAction.intent ?? lastAction.command ?? lastAction.type}；结果=${lastAction.outcome}；选中=${describeTrack(lastAction.selectedTrack)}`)
+    if (lastAction.observedPlayback) lines.push(`动作后的真实播放观察：${lastAction.observedPlayback.isPlaying ? 'playing' : 'paused'}；歌曲=${describeTrack(lastAction.observedPlayback.track)}；可用性=${lastAction.observedPlayback.availability ?? 'unknown'}；观察时间=${new Date(lastAction.observedPlayback.observedAt).toISOString()}`)
     if (lastAction.recommendationEvidence) {
       const e = lastAction.recommendationEvidence
       lines.push(`推荐实际依据：${e.reasons.join('；')}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；')}`)

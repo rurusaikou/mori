@@ -10,12 +10,15 @@ export type SpotifyToken = { accessToken: string; refreshToken?: string; expires
 export type PresencePosition = { x: number; y: number }
 export type PendingAgentActionResult = MusicActionExecution & {
   actionId: string
-  lifecycle: 'FINISHED'
+  resultVersion: 1
+  lifecycle: 'SETTLED' | 'TIMED_OUT' | 'CANCELLED'
+  settledAt: number
   exchangeId: string
   runId: string
   actionResultToken: string
   finalResponse: string
-  status: 'COMPLETED' | 'FAILED'
+  /** v1 result compatibility only; v2 uses lifecycle + business outcome. */
+  status?: 'COMPLETED' | 'FAILED'
   currentTrack: MusicTrack | null
   timeZone: string
 }

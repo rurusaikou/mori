@@ -17,3 +17,16 @@ export function completedActionResponse(action, track) {
   if (action.command === 'PREVIOUS') return track ? `回到《${track.title}》— ${track.artist}了。` : '回到上一首了。'
   return '这次播放操作已经完成。'
 }
+
+/** Natural wording stays bounded by terminal facts; it never upgrades failure into success. */
+export function failedActionResponse(action, execution) {
+  if (execution.outcome === 'CANCELLED') return '好，这次先不动播放器。'
+  if (execution.outcome === 'TIMEOUT') {
+    if (action.type === 'playback_control') return '播放器这次没有及时确认，我先不说它已经完成了。'
+    return '这次没有等到播放器确认，先以你现在看到的播放状态为准。'
+  }
+  if (action.type === 'music_request') return action.intent === 'SEARCH'
+    ? '这次没能完成搜索和播放，先不把当前这首算作搜索结果。'
+    : '这次没能把推荐真正播放出来，先保持播放器现在的状态。'
+  return '这次播放器没有完成操作，先以它现在的状态为准。'
+}

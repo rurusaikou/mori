@@ -8,7 +8,7 @@ import { extensionStorage } from '../storage/extension-storage'
 import type { PendingAgentActionResult } from '../storage/extension-storage'
 import { syncMoment } from './memory-client'
 import { logError, logInfo } from '../background/logger'
-import { completedActionResponse } from './action-response.mjs'
+import { completedActionResponse, failedActionResponse } from './action-response.mjs'
 
 const musicMoods = new Set(['calm', 'happy', 'healing', 'moved', 'nostalgic', 'low'])
 
@@ -56,6 +56,7 @@ export async function sendCompanionMessage(
   if (agentResult.action) {
     try {
       if (!executeAction) throw new Error('客户端未提供动作执行能力')
+      validateV2Action(agentResult.action)
       if (Date.now() >= (agentResult.action.executeBefore ?? 0)) {
         execution = { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: null, errorCode: 'ACTION_EXPIRED' }
       } else execution = await executeAction(agentResult.action)
@@ -67,9 +68,7 @@ export async function sendCompanionMessage(
     replyTrack = execution.observedPlayback?.track ?? null
     reply = execution.outcome === 'SUCCESS' || execution.outcome === 'NO_MATCH'
       ? completedActionResponse(agentResult.action, execution.outcome === 'SUCCESS' ? replyTrack : null)
-      : execution.outcome === 'TIMEOUT' ? '这次没有确认音乐操作的结果，先看看播放器的实际状态吧。'
-        : execution.outcome === 'CANCELLED' ? '这次音乐操作取消了。'
-          : '这次没能完成音乐操作，你可以检查一下 Spotify 的连接和播放状态。'
+      : failedActionResponse(agentResult.action, execution)
     logInfo('conversation', 'agent_action_execution_result', { actionId: agentResult.action.actionId ?? null, agentRunId: agentResult.action.agentRunId ?? null, outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, errorCode: execution.errorCode ?? null })
   }
   const changedMusic = execution?.outcome === 'SUCCESS' && agentResult.action && (agentResult.action.type === 'music_request' || ['NEXT', 'PREVIOUS'].includes(agentResult.action.command))
@@ -77,7 +76,7 @@ export async function sendCompanionMessage(
   const moriMessage: ConversationMessage = { id: crypto.randomUUID(), role: 'mori', text: reply, createdAt: new Date().toISOString(), playbackTrack: replyTrack, discussionTrack }
   if (execution && agentResult.action?.actionId) {
     const action = agentResult.action
-    moriMessage.musicAction = { actionId: action.actionId!, type: action.type, ...(action.type === 'music_request' ? { intent: action.intent, query: action.query } : { command: action.command }), outcome: execution.outcome, selectedTrack: execution.selectedTrack, recommendationEvidence: execution.recommendationEvidence }
+    moriMessage.musicAction = { actionId: action.actionId!, type: action.type, ...(action.type === 'music_request' ? { intent: action.intent, query: action.query } : { command: action.command }), outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, recommendationEvidence: execution.recommendationEvidence }
   }
   // Bound local history so long-lived profiles do not grow chrome.storage indefinitely before a
   // server-side conversation store exists.
@@ -96,9 +95,10 @@ export async function sendCompanionMessage(
       actionResultToken: agentResult.actionResultToken ?? '',
       finalResponse: reply,
       actionId: agentResult.action.actionId,
-      lifecycle: 'FINISHED',
+      resultVersion: 1,
+      lifecycle: execution.outcome === 'TIMEOUT' ? 'TIMED_OUT' : execution.outcome === 'CANCELLED' ? 'CANCELLED' : 'SETTLED',
+      settledAt: Date.now(),
       ...execution,
-      status: execution.outcome === 'SUCCESS' ? 'COMPLETED' : 'FAILED',
       currentTrack: execution.observedPlayback?.track ?? null,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     })
@@ -293,6 +293,7 @@ function compactTrack(track: MusicTrack | null | undefined) {
 
 export type MusicRequestAction = {
   type: 'music_request'
+  contractVersion?: 2
   actionId?: string
   expiresAt?: number
   executeBefore?: number
@@ -304,8 +305,10 @@ export type MusicRequestAction = {
   preferredUris?: string[]
   agentRunId?: string
   promptVersion?: string
+  actionType?: 'MUSIC_SEARCH' | 'MUSIC_RECOMMEND'
+  parameters?: { query: string; excludeUris: string[]; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; preferredUris?: string[] }
 }
-type PlaybackControlAction = { actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string }
+type PlaybackControlAction = { contractVersion?: 2; actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string; actionType?: 'PLAYBACK_CONTROL'; parameters?: { command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS' } }
 type AgentClientAction = MusicRequestAction | PlaybackControlAction
 type AgentRunResponse = {
   success?: boolean
@@ -319,6 +322,18 @@ type AgentRunResponse = {
 }
 export type AgentStreamEvent = { phase: 'started' | 'delta' | 'reset' | 'tool_start' | 'complete'; text?: string; toolName?: string }
 type AgentStreamProgress = { type: 'delta' | 'reset' | 'tool_start'; text?: string; name?: string }
+
+function validateV2Action(action: AgentClientAction) {
+  if (action.contractVersion !== 2) return
+  if (action.type === 'playback_control') {
+    if (action.actionType !== 'PLAYBACK_CONTROL' || action.parameters?.command !== action.command || Object.keys(action.parameters ?? {}).some((key) => key !== 'command')) throw new Error('播放控制 Action Contract 无效')
+    return
+  }
+  const expected = action.intent === 'SEARCH' ? 'MUSIC_SEARCH' : 'MUSIC_RECOMMEND'
+  if (action.actionType !== expected || action.parameters?.query !== action.query || !Array.isArray(action.parameters?.excludeUris)) throw new Error('音乐请求 Action Contract 无效')
+  const allowed = action.intent === 'SEARCH' ? ['query', 'excludeUris', 'target'] : ['query', 'excludeUris', 'conditions', 'preferredUris']
+  if (Object.keys(action.parameters).some((key) => !allowed.includes(key))) throw new Error('音乐请求 Action 参数包含无效字段')
+}
 
 function greeting(now: Date): ConversationMessage {
   // 每个本地自然日都从同一个开放式问题开始，既建立稳定的陪伴仪式，也避免在用户

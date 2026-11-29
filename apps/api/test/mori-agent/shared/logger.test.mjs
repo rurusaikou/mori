@@ -16,6 +16,12 @@ test('formats a failed capability stage as readable Chinese error', () => {
   assert.match(line, /原因：临时状态不得覆盖长期理解/)
 })
 
+test('distinguishes evidence provenance from action policy authorization', () => {
+  const line = formatCapabilityLogLine({ timestamp: '2026-11-29T01:00:00.000Z', runId: 'action-evidence', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.1', stage: 'agent_action_evidence_validated', tool: 'playback_control', source: 'CURRENT_TURN' })
+  assert.match(line, /证据来源校验通过/)
+  assert.match(line, /不代表再次判断用户意图/)
+})
+
 test('formats agent tool stages as readable Chinese text', () => {
   const line = formatCapabilityLogLine({ timestamp: '2026-11-09T12:00:00.000Z', runId: 'agent-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v0.2', model: 'test', stage: 'agent_tool_call', name: 'search_memory' })
   assert.match(line, /Agent 选择调用 Tool/)
