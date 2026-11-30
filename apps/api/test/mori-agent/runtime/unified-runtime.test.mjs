@@ -63,6 +63,7 @@ test('unified runtime keeps Trace steps without duplicating them as capability l
   const stages = recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId).map((entry) => entry.stage)
   assert.ok(stages.includes('agent_unified_context_ready'))
   assert.ok(stages.includes('agent_unified_model_response'))
+  assert.equal(stages.includes('agent_unified_tool_observed'), false)
   assert.equal(stages.includes('agent_unified_context'), false)
   assert.equal(stages.includes('agent_unified_agent_response'), false)
 })
@@ -180,6 +181,34 @@ test('unified rejects a side effect with evidence not in the current turn withou
   assert.match(result.finalResponse, /没有发出音乐操作/)
   assert.doesNotMatch(result.finalResponse, /我这就帮你暂停/)
   assert.equal(result.conversationContext.conversationState.pendingProposal, null)
+})
+
+test('unified rejects an empty model decision instead of returning HTTP-success content', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '', toolCalls: [], model: 'budget-exhausted',
+    tokenUsage: { completion_tokens: 500, total_tokens: 2000 },
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+  const result = await runtime.execute({ ...base, userMessage: '好呀，你放吧', conversationHistory: [] })
+
+  assert.equal(result.success, false)
+  assert.match(result.error, /输出额度耗尽|未生成回复/)
+  assert.equal(result.finalResponse, undefined)
+})
+
+test('unified logs the readable input-intent-analysis-decision-tool-result flow', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '', model: 'flow-log-test', tokenUsage: null,
+    toolCalls: [{ id: 'pause-flow', name: 'playback_control', arguments: { command: 'PAUSE', authorizationQuote: '暂停一下' } }],
+  }), { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  const result = await runtime.execute({ ...base, userMessage: '暂停一下', conversationHistory: [] })
+  const entries = recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId)
+  const stages = entries.map((entry) => entry.stage)
+
+  for (const stage of ['agent_flow_input', 'agent_flow_intent', 'agent_flow_analysis', 'agent_flow_decision', 'agent_flow_tool_call', 'agent_flow_tool_result', 'agent_flow_result']) {
+    assert.ok(stages.includes(stage), `missing ${stage}`)
+  }
+  assert.equal(entries.find((entry) => entry.stage === 'agent_flow_intent').type, 'PLAYBACK_CONTROL')
+  assert.equal(entries.find((entry) => entry.stage === 'agent_flow_analysis').authorizationQuoteInLatestMessage, true)
 })
 
 test('unified runtime gates playback action and routes the approved action to Extension', async () => {

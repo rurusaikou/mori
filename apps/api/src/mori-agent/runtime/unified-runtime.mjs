@@ -51,7 +51,7 @@ const TOOL_PARAMETERS = {
   },
 }
 
-const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。没有听歌请求但想建议音乐时，使用不执行播放的 propose_music；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。'
+const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。只要回复是在询问用户是否要听某类音乐，就必须使用不执行播放的 propose_music，不能只在普通文本里提出可被下一轮接受的音乐建议；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。用户只给出很短的感受时简短承接，不猜测多个原因，不把回复扩写成心理分析。'
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -121,6 +121,12 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         conversationState: agentState.conversationState,
         relevantMemory,
       }
+      capabilityStage(logRun, 'agent_flow_input', {
+        userMessage: agentState.userMessage,
+        playbackState: agentState.playbackState,
+        currentTrack: agentState.currentTrack,
+        historyCount: agentState.conversationHistory.length,
+      })
       const runtimeTools = createRuntimeTools(agentState, options, musicSearchMode, context)
       const tools = Object.values(runtimeTools)
       safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
@@ -182,12 +188,27 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         : await agentLlm(request)
       logRun.model = response.model
       const firstResponse = normalizeResponse(response)
+      if (!firstResponse.content.trim() && !firstResponse.toolCalls.length) {
+        capabilityStage(logRun, 'agent_unified_model_invalid', {
+          reason: 'EMPTY_DECISION', tokenUsage: response.tokenUsage,
+          maxTokens: request.maxTokens, modelCalls: logRun.modelCalls,
+          modelLatencyMs: Date.now() - modelStartedAt,
+        })
+        throw new Error('Agent LLM 输出额度耗尽或未生成回复与 Tool Call')
+      }
+      const decisionView = describeUnifiedDecision(firstResponse, state.agentState)
+      capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
+      capabilityStage(logRun, 'agent_flow_analysis', decisionView.analysis)
+      capabilityStage(logRun, 'agent_flow_decision', decisionView.decision)
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
       const directResponse = safePublicReply(playbackIssue ? safePlaybackFallback(playbackIssue) : firstResponse.content)
       if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, chunks, directResponse)
+      if (!firstResponse.toolCalls.length) capabilityStage(logRun, 'agent_flow_result', {
+        status: 'DIRECT_RESPONSE', response: directResponse,
+      })
       capabilityStage(logRun, 'agent_unified_model_response', {
         contentLength: firstResponse.content.length,
-        toolCalls: firstResponse.toolCalls.map(({ id, name, arguments: args }) => ({ id, name, arguments: args })),
+        toolCallCount: firstResponse.toolCalls.length,
         playbackFactIssue: playbackIssue,
         tokenUsage: response.tokenUsage, modelCalls: logRun.modelCalls,
         modelLatencyMs: Date.now() - modelStartedAt,
@@ -219,6 +240,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       let musicFeedback = null
       let feedbackResponse = null
       for (const call of calls) {
+        capabilityStage(logRun, 'agent_flow_tool_call', {
+          tool: call.name, arguments: call.arguments,
+        })
         const tool = safeTools[call.name]
         let args = call.arguments
         let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args)
@@ -294,6 +318,15 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         observations.push({ call, observation })
       }
       const toolResult = { observations }
+      capabilityStage(logRun, 'agent_flow_tool_result', {
+        results: observations.map(({ call, observation }) => ({
+          tool: call.name, ok: observation.ok,
+          status: observation.result?.status ?? null,
+          errorCode: observation.errorCode ?? null,
+          error: observation.error ?? null,
+          result: observation.result ?? null,
+        })),
+      })
       const messages = [
         ...state.messages,
         ...observations.map(({ call, observation }) => ({ role: 'tool', toolCallId: call.id, content: JSON.stringify(observation) })),
@@ -307,7 +340,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       // 拒绝的副作用不进入自由收尾模型，避免用语言承诺一个不存在的客户端动作。
       const immediateResponse = plannedResponse ?? (proposalResponse ? safePublicReply(proposalResponse) : null) ?? feedbackResponse ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
       if (immediateResponse) onStreamEvent?.({ type: 'delta', text: immediateResponse })
-      capabilityStage(logRun, 'agent_unified_tool_observed', { observations: observations.map(({ call, observation }) => ({ tool: call.name, ok: observation.ok, error: observation.error ?? null, errorCode: observation.errorCode ?? null, status: observation.result?.status ?? null })), modelCalls: logRun.modelCalls })
+      if (immediateResponse) capabilityStage(logRun, 'agent_flow_result', {
+        status: action ? 'ACTION_PLANNED' : proposal ? 'PROPOSAL_CREATED' : actionRejection ? 'ACTION_REJECTED' : 'TOOL_COMPLETED',
+        response: immediateResponse, action: action ?? null,
+      })
       if (action) capabilityStage(logRun, 'agent_planned_response', { response: plannedResponse, plannedAction: action })
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
@@ -352,6 +388,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const modelFinalResponse = playbackIssue ? safePlaybackFallback(playbackIssue) : candidate
       const finalResponse = safePublicReply(safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse))
       emitVerifiedText(onStreamEvent, chunks, finalResponse)
+      capabilityStage(logRun, 'agent_flow_result', { status: 'READ_TOOL_COMPLETED', response: finalResponse })
       const tokenUsage = mergeAgentUsage(state.tokenUsage, response.tokenUsage)
       capabilityStage(logRun, 'agent_unified_final_response', {
         response: finalResponse,
@@ -401,6 +438,47 @@ function normalizeResponse(response) {
       id: call.id || randomUUID(), name: call.name, arguments: call.arguments,
     })) : [],
   }
+}
+
+/**
+ * 将同一次 Unified 模型输出整理成面向排障的摘要视图。
+ * Intent 来自实际 Tool/直接回复选择，Analysis 只复述模型当时可见的输入事实；
+ * 这里不做第二次语义判断，也不把这些字段描述成模型的隐藏推理过程。
+ */
+function describeUnifiedDecision(response, agentState) {
+  const call = response.toolCalls[0] ?? null
+  const intentByTool = {
+    search_memory: 'MEMORY_LOOKUP', get_music_context: 'MUSIC_CONTEXT_READ',
+    get_track_insight: 'TRACK_INSIGHT', search_music: 'MUSIC_SEARCH',
+    recommend_music: 'MUSIC_RECOMMEND', playback_control: 'PLAYBACK_CONTROL',
+    propose_music: 'MUSIC_PROPOSAL', record_music_feedback: 'MUSIC_FEEDBACK',
+  }
+  const intent = {
+    // 无 Tool 时只能确认模型选择了直接回复；不能从自由文本再伪造更细的意图分类。
+    type: call ? (intentByTool[call.name] ?? 'UNKNOWN_TOOL') : 'DIRECT_RESPONSE',
+    tool: call?.name ?? null,
+    command: call?.arguments?.command ?? null,
+    query: call?.arguments?.query ?? null,
+    target: call?.arguments?.target ?? null,
+  }
+  const quote = call?.arguments?.authorizationQuote
+  const analysis = {
+    // 这里只记录模型决策时可见、可复核的事实，不声称这是模型隐藏思维过程。
+    latestMessage: agentState.userMessage,
+    playbackStatus: agentState.playbackState.status,
+    playbackAvailability: agentState.playbackState.availability ?? null,
+    currentTrack: agentState.currentTrack,
+    pendingProposal: agentState.conversationState.pendingProposal ?? null,
+    selectedTool: call?.name ?? null,
+    authorizationQuote: quote ?? null,
+    authorizationQuoteInLatestMessage: typeof quote === 'string' ? agentState.userMessage.includes(quote.trim()) : null,
+    modelReturnedText: Boolean(response.content.trim()),
+    toolCallCount: response.toolCalls.length,
+  }
+  const decision = call
+    ? { route: 'TOOL', tool: call.name, arguments: call.arguments, provisionalResponse: response.content || null }
+    : { route: 'DIRECT_RESPONSE', tool: null, arguments: null, response: response.content }
+  return { intent, analysis, decision }
 }
 
 function assistantMessage(response) {

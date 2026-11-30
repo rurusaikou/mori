@@ -31,6 +31,17 @@ test('makes Unified model latency and first-token latency directly observable', 
   assert.match(first, /"ttftMs":2012/)
 })
 
+test('formats the Unified flow as readable diagnostic blocks', () => {
+  const base = { source: 'runtime', timestamp: '2026-11-30T13:00:00.000Z', runId: 'flow-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.3' }
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_input', userMessage: '暂停一下' }), /【1\/6 用户输入】/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_intent', type: 'PLAYBACK_CONTROL' }), /【2\/6 Agent 意图识别】/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_analysis', playbackStatus: 'playing' }), /只记录可复核上下文事实/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_decision', route: 'TOOL' }), /【4\/6 Agent 决策】/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_tool_call', tool: 'playback_control' }), /【5\/6 Tool 调用】/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_tool_result', ok: true }), /【6\/6 Tool 结果】/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_result', status: 'ACTION_PLANNED' }), /【最终结果】/)
+})
+
 test('formats agent tool stages as readable Chinese text', () => {
   const line = formatCapabilityLogLine({ timestamp: '2026-11-09T12:00:00.000Z', runId: 'agent-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v0.2', model: 'test', stage: 'agent_tool_call', name: 'search_memory' })
   assert.match(line, /Agent 选择调用 Tool/)

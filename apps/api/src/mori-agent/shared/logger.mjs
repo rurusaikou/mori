@@ -29,7 +29,7 @@ export function recentCapabilityLogs() { return debugRuns.slice(-100) }
 
 export function formatCapabilityLogLine(entry) {
   const time = localTime(entry.timestamp)
-  const level = ['failed', 'agent_error', 'agent_client_action_failed'].includes(entry.stage) ? '错误' : '信息'
+  const level = ['failed', 'agent_error', 'agent_client_action_failed', 'agent_unified_model_invalid'].includes(entry.stage) ? '错误' : '信息'
   const source = entry.source === 'test' ? '测试' : entry.source === 'debug' ? '调试' : '真实'
   return `${time} [${source}] [${level}] [mori_agent/${entry.capability}/${entry.stage}] ${describeStage(entry)}`
 }
@@ -93,11 +93,17 @@ function describeStage(entry) {
     agent_action_evidence_validated: () => `${identity}：动作证据来源校验通过（不代表再次判断用户意图）。${readable(eventData(entry))}。`,
     agent_action_authorized: () => `${identity}：动作策略校验通过（未执行）。${readable(eventData(entry))}。`,
     agent_action_authorization_rejected: () => `${identity}：动作未创建。${readable(eventData(entry))}。`,
-    agent_unified_model_response: () => `${identity}：Unified 模型决策完成。${readable(eventData(entry))}。`,
+    agent_unified_model_response: () => `${identity}：Unified 模型性能与输出规模。${readable(eventData(entry))}。`,
     agent_unified_model_started: () => `${identity}：开始 Unified 模型调用。${readable(eventData(entry))}。`,
     agent_unified_first_delta: () => `${identity}：收到 Unified 模型首个文本增量。${readable(eventData(entry))}。`,
-    agent_unified_tool_observed: () => `${identity}：Unified Tool 观察结果。${readable(eventData(entry))}。`,
     agent_unified_final_response: () => `${identity}：读取型 Tool 收尾模型完成。${readable(eventData(entry))}。`,
+    agent_flow_input: () => `${identity}：【1/6 用户输入】${readable(eventData(entry))}。`,
+    agent_flow_intent: () => `${identity}：【2/6 Agent 意图识别】${readable(eventData(entry))}。`,
+    agent_flow_analysis: () => `${identity}：【3/6 决策依据】只记录可复核上下文事实，不包含隐藏思维过程。${readable(eventData(entry))}。`,
+    agent_flow_decision: () => `${identity}：【4/6 Agent 决策】${readable(eventData(entry))}。`,
+    agent_flow_tool_call: () => `${identity}：【5/6 Tool 调用】${readable(eventData(entry))}。`,
+    agent_flow_tool_result: () => `${identity}：【6/6 Tool 结果】${readable(eventData(entry))}。`,
+    agent_flow_result: () => `${identity}：【最终结果】${readable(eventData(entry))}。`,
     agent_planned_response: () => `${identity}：服务端过渡文案（非用户最终回复）：${quoted(entry.response)}；待执行动作：${readable(entry.plannedAction)}。`,
     agent_client_action_started: () => `${identity}：客户端开始执行服务端规划的播放动作。${readable(eventData(entry))}。`,
     agent_client_action_completed: () => `${identity}：客户端已确认播放动作真实完成。${readable(eventData(entry))}。`,
