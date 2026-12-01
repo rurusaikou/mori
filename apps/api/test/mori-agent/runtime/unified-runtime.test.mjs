@@ -183,16 +183,71 @@ test('unified rejects a side effect with evidence not in the current turn withou
   assert.equal(result.conversationContext.conversationState.pendingProposal, null)
 })
 
-test('unified rejects an empty model decision instead of returning HTTP-success content', async () => {
-  const runtime = createMoriAgent(async () => ({
-    content: '', toolCalls: [], model: 'budget-exhausted',
-    tokenUsage: { completion_tokens: 500, total_tokens: 2000 },
-  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+test('unified retries an empty no-action decision once with compact context', async () => {
+  const requests = []
+  const runtime = createMoriAgent(async (request) => {
+    requests.push(request)
+    if (requests.length === 1) return {
+      content: '', toolCalls: [], model: 'budget-exhausted',
+      tokenUsage: { completion_tokens: 500, total_tokens: 2000 },
+      completion: { status: 'incomplete', finishReason: 'max_output_tokens', incompleteDetails: { reason: 'max_output_tokens' } },
+    }
+    return { content: '那今天听点轻松的？', toolCalls: [], model: 'retry-model', tokenUsage: { total_tokens: 20 }, completion: { status: 'completed', finishReason: 'stop', incompleteDetails: null } }
+  }, { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
   const result = await runtime.execute({ ...base, userMessage: '好呀，你放吧', conversationHistory: [] })
 
+  assert.equal(result.success, true, result.error)
+  assert.equal(result.finalResponse, '那今天听点轻松的？')
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[1].messages.map((message) => message.role), ['system', 'user'])
+  assert.equal(result.meta.modelCalls, 2)
+})
+
+test('unified falls back without an action after two empty decisions', async () => {
+  let calls = 0
+  const runtime = createMoriAgent(async () => {
+    calls += 1
+    return { content: '  ', toolCalls: [], model: 'empty-model', tokenUsage: null, completion: { status: 'incomplete', finishReason: 'length', incompleteDetails: { reason: 'length' } } }
+  }, { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+  const result = await runtime.execute({ ...base, userMessage: '今天听什么好呢', conversationHistory: [] })
+
+  assert.equal(result.success, true, result.error)
+  assert.equal(calls, 2)
+  assert.equal(result.action, undefined)
+  assert.match(result.finalResponse, /没有整理好/)
+  assert.equal(result.meta.modelCalls, 2)
+})
+
+test('unified never retries an incomplete response that already contains a tool call', async () => {
+  let calls = 0
+  const runtime = createMoriAgent(async () => {
+    calls += 1
+    return {
+      content: '', model: 'incomplete-tool-model', tokenUsage: null,
+      toolCalls: [{ id: 'partial-action', name: 'playback_control', arguments: { command: 'PAUSE', authorizationQuote: '暂停一下' } }],
+      completion: { status: 'incomplete', finishReason: 'length', incompleteDetails: { reason: 'length' } },
+    }
+  }, { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  const result = await runtime.execute({ ...base, userMessage: '暂停一下', conversationHistory: [] })
+
+  assert.equal(result.success, true, result.error)
+  assert.equal(calls, 1)
+  assert.equal(result.action, undefined)
+  assert.match(result.finalResponse, /没有整理好/)
+})
+
+test('unified logs transport failure details before the run fails', async () => {
+  const runtime = createMoriAgent(async () => { throw new Error('provider disconnected') }, {
+    runtime: 'unified', persona: 'Mori Persona', logSource: 'test',
+  })
+  const result = await runtime.execute({ ...base, userMessage: '今天听什么好呢', conversationHistory: [] })
+  const entry = recentCapabilityLogs().findLast((item) => item.runId === result.meta.runId && item.stage === 'agent_unified_transport_failed')
+
   assert.equal(result.success, false)
-  assert.match(result.error, /输出额度耗尽|未生成回复/)
-  assert.equal(result.finalResponse, undefined)
+  assert.equal(entry.phase, 'initial')
+  assert.equal(entry.error, 'provider disconnected')
+  assert.equal(entry.receivedTextLength, 0)
+  assert.ok(entry.promptChars > 0)
 })
 
 test('unified logs the readable input-intent-analysis-decision-tool-result flow', async () => {

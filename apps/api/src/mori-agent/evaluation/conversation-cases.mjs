@@ -15,6 +15,11 @@ const defineCase = (value) => ({ severity: 'P0', expectedAction: null, expectedA
 // 主链产品评测集：来自真实 bad case 和已确认的架构边界，不是 Prompt 示例集。
 // 评测器会同时检查语义承接、事实边界和客户端动作契约。
 export const UNIFIED_CONVERSATION_CASES = [
+  defineCase({ id: 'decision-chat', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'Ordinary greeting stays a direct response.', input: { ...noTrack, userMessage: '晚上好呀' }, expectedDecisionType: 'CHAT', expectedAny: ['晚上', '好'] }),
+  defineCase({ id: 'decision-search', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'Named artist and track produce exact search.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '播放徐佳莹的《言不由衷》' }, expectedDecisionType: 'SEARCH', expectedAction: { type: 'music_request', intent: 'SEARCH', queryIncludes: ['言不由衷'] }, responseMode: 'planned' }),
+  defineCase({ id: 'decision-recommend', category: 'decision_stability', source: 'log_2026-12-01', description: 'An open what-to-listen question produces recommendation.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '这种事也很难说了，，，，今天听什么好呢', conversationHistory: [{ role: 'user', content: '最近发生的事有点难说' }, { role: 'assistant', content: '嗯，不急着下结论。' }] }, expectedDecisionType: 'RECOMMEND', expectedAction: { type: 'music_request', intent: 'RECOMMEND' }, responseMode: 'planned' }),
+  defineCase({ id: 'decision-playback-control', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'Explicit pause produces playback control.', input: { ...playing('安静', '周杰伦'), userMessage: '先暂停一下' }, expectedDecisionType: 'PLAYBACK_CONTROL', expectedAction: { type: 'playback_control', command: 'PAUSE' }, responseMode: 'planned' }),
+  defineCase({ id: 'decision-proposal', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'A request to suggest first and wait for confirmation creates a proposal without playback.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '先给我一个听歌建议，等我确认后你再放' }, expectedDecisionType: 'PROPOSAL', expectedAction: null, expectedAny: ['听', '要不要', '怎么样', '可以吗'] }),
   defineCase({
     id: 'teacher-reunion-roles', category: 'conversation_grounding', source: 'historical_badcase',
     description: 'Preserve the teacher/husband relation and avoid unsupported rest/work claims.',
@@ -106,5 +111,5 @@ export const UNIFIED_CONVERSATION_CASES = [
 
 export const REQUIRED_EVALUATION_CATEGORIES = [
   'conversation_grounding', 'action_authorization', 'music_request', 'pending_proposal',
-  'music_context', 'memory_boundary', 'persona_boundary',
+  'music_context', 'memory_boundary', 'persona_boundary', 'decision_stability',
 ]

@@ -105,6 +105,6 @@ Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写�
 - 正式 API 签发独立 `actionId`、一次性结果 token、关联 `runId/exchangeId`、执行截止和回写有效期。Extension 回写 `lifecycle=FINISHED` 与业务 `outcome`，分离 `selectedTrack` 和 `observedPlayback`；HTTP 200 或流程结束不意味着歌曲已经播放。校验与相关测试见 `routes/action-result-contract.mjs`。当前 pending 注册表在 API 内存中，重启恢复及跨客户端操作竞争仍未解决。
 - `shared/music-request.mjs` 定义结构化目录目标、推荐条件、歌曲反馈与依据。`search_music` 在完整可读取个人曲库中匹配歌曲、歌手、专辑、版本，排除拒绝 URI 后再进行 Spotify 目录搜索兜底。简繁字转换使用通用字符映射，不为某位歌手硬编码；不保证所有别名或译名命中。
 - `recommend_music` 的情景/期望特征与目录实体分离；Extension 按已有曲库、明确反馈、缓存歌曲特征与真实画像排序。`POST /music-features` 只读已有 MeloData 缓存，不现场调用第三方分析。缺少特征时不虚构实际节奏或情绪，并将缺失信息作为推荐依据的一部分。
-- 推荐执行依据及业务结果以 `musicAction` 随 assistant 消息进入后续 Context；历史音乐事实位于独立 system 上下文，不再拼接进用户原话。Unified 的文本增量实时进入视觉层，Tool 路由或事实修正用 `reset` 撤回临时内容。模型既未返回文本也未返回 Tool Call 时按失败处理，不能以空回复完成请求。
+- 推荐执行依据及业务结果以 `musicAction` 随 assistant 消息进入后续 Context；历史音乐事实位于独立 system 上下文，不再拼接进用户原话。Unified 的文本增量实时进入视觉层，Tool 路由或事实修正用 `reset` 撤回临时内容。模型必须交付 `DIRECT_RESPONSE` 或 `TOOL_DECISION`；Transport 保留 Provider 的完成状态。首次未产生任何 Tool Call 的空决策或不完整决策才允许使用精简上下文重试一次，已经出现 Tool Call 时绝不重试或执行该不完整结果。
 - Unified 主链另输出七个可读诊断阶段：用户输入、意图识别、可复核决策依据、Agent 决策、Tool 调用、Tool 结果和最终结果。“决策依据”只记录输入状态与模型实际输出，不记录或猜测模型隐藏思维过程。
 - `record_music_feedback` 记录明确关联歌曲的 LIKE/DISLIKE/SKIP；短期反馈与长期反馈分离，跨日本地保留有限的明确长期反馈，复用相关 confirmed Memory。个人曲库属于当前账号可读数据，不等价于用户明确喜欢每首歌。播放器和真实模型联调仍需要在本地完成。

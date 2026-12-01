@@ -14,6 +14,17 @@ test('evaluation set covers every Mori main-chain module and historical bad-case
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'implicit-stop-while-playing'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'implicit-stop-without-playback'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'open-play-without-current-track'))
+  assert.deepEqual(new Set(UNIFIED_CONVERSATION_CASES.filter((item) => item.category === 'decision_stability').map((item) => item.expectedDecisionType)), new Set(['CHAT', 'SEARCH', 'RECOMMEND', 'PLAYBACK_CONTROL', 'PROPOSAL']))
+})
+
+test('rubric distinguishes chat, search, recommend, playback control, and proposal decisions', () => {
+  const proposal = UNIFIED_CONVERSATION_CASES.find((item) => item.id === 'decision-proposal')
+  const wrong = evaluateConversationCase(proposal, { success: true, finalResponse: '可以听点轻松的。', conversationContext: { conversationState: { pendingProposal: null } } })
+  assert.equal(wrong.passed, false)
+  assert.ok(wrong.issues.some((issue) => issue.includes('decision type')))
+
+  const correct = evaluateConversationCase(proposal, { success: true, finalResponse: '要不要听点轻松的？', conversationContext: { conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻松', status: 'AWAITING_CONFIRMATION' } } } })
+  assert.equal(correct.passed, true)
 })
 
 test('rubric rejects unsupported claims without pretending to prove semantic correctness', () => {

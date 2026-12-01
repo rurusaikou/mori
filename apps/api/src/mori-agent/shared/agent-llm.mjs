@@ -9,9 +9,10 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
     const apiKey = env.MORI_LLM_API_KEY?.trim()
     const sendApiKey = env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false'
     const headers = { 'Content-Type': 'application/json', ...(apiKey && sendApiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
+    const reasoningEffort = configuredReasoningEffort(env)
     const body = apiStyle === 'responses'
-      ? responsesBody({ model, messages, tools, toolChoice, maxTokens })
-      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens })
+      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
+      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       headers,
@@ -20,7 +21,6 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
     })
     const result = await response.json().catch(() => null)
     if (!response.ok) throw new Error(result?.error?.message || `Agent LLM 请求失败（${response.status}）`)
-    if (result?.status && result.status !== 'completed') throw new Error(`Agent LLM 响应未完成（${result.status}）`)
     return apiStyle === 'responses' ? parseResponses(result, model) : parseChatCompletions(result, model)
   }
   runAgentLlm.stream = async function streamAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, signal }, onEvent = () => {}) {
@@ -32,9 +32,10 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
     const apiKey = env.MORI_LLM_API_KEY?.trim()
     const sendApiKey = env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false'
     const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(apiKey && sendApiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
+    const reasoningEffort = configuredReasoningEffort(env)
     const body = apiStyle === 'responses'
-      ? { ...responsesBody({ model, messages, tools, toolChoice, maxTokens }), stream: true }
-      : { ...chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens }), stream: true, stream_options: { include_usage: true } }
+      ? { ...responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }), stream: true }
+      : { ...chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }), stream: true, stream_options: { include_usage: true } }
     const timeout = AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000))
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const response = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: requestSignal })
@@ -54,6 +55,7 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
   let content = ''
   let model = fallbackModel
   let tokenUsage = null
+  let finishReason = null
   const calls = new Map()
   for await (const data of readSseData(body)) {
     if (data === '[DONE]') break
@@ -61,6 +63,7 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
     if (!chunk) continue
     model = chunk.model || model
     tokenUsage = chunk.usage ?? tokenUsage
+    finishReason = chunk.choices?.[0]?.finish_reason ?? finishReason
     const delta = chunk.choices?.[0]?.delta
     if (typeof delta?.content === 'string') {
       content += delta.content
@@ -79,13 +82,14 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
     name: call.name,
     arguments: parseArguments(call.argumentsText || '{}'),
   }))
-  return { content, toolCalls, model, tokenUsage }
+  return { content, toolCalls, model, tokenUsage, completion: chatCompletion(finishReason) }
 }
 
 async function consumeResponsesStream(body, fallbackModel, onEvent) {
   let content = ''
   let model = fallbackModel
   let tokenUsage = null
+  let completion = { status: 'unknown', finishReason: null, incompleteDetails: null }
   const calls = new Map()
   for await (const data of readSseData(body)) {
     const event = parseSseJson(data)
@@ -111,11 +115,19 @@ async function consumeResponsesStream(body, fallbackModel, onEvent) {
       const completed = parseResponses(event.response, model)
       model = completed.model
       tokenUsage = completed.tokenUsage
+      completion = completed.completion
       if (!content && completed.content) {
         content = completed.content
         onEvent({ type: 'text_delta', delta: completed.content })
       }
       if (completed.toolCalls.length) return completed
+    } else if (event.type === 'response.incomplete' && event.response) {
+      const incomplete = parseResponses(event.response, model)
+      return {
+        ...incomplete,
+        content: incomplete.content || content,
+        tokenUsage: incomplete.tokenUsage ?? tokenUsage,
+      }
     } else if (event.type === 'response.failed') {
       throw new Error(event.response?.error?.message || 'Agent LLM 流请求失败')
     }
@@ -125,7 +137,7 @@ async function consumeResponsesStream(body, fallbackModel, onEvent) {
     name: call.name,
     arguments: parseArguments(call.argumentsText || '{}'),
   }))
-  return { content, toolCalls, model, tokenUsage }
+  return { content, toolCalls, model, tokenUsage, completion }
 }
 
 async function* readSseData(body) {
@@ -157,20 +169,22 @@ function parseSseJson(value) {
 
 function randomId() { return Math.random().toString(36).slice(2, 10) }
 
-function responsesBody({ model, messages, tools, toolChoice, maxTokens }) {
+function responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }) {
   return {
     model,
     max_output_tokens: maxTokens,
     input: responsesInput(messages),
+    ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
     ...(tools.length ? { tools: tools.map(responsesTool), tool_choice: responsesToolChoice(toolChoice) } : {}),
   }
 }
 
-function chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens }) {
+function chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }) {
   return {
     model,
     max_tokens: maxTokens,
     messages: messages.map(chatMessage),
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     ...(tools.length ? { tools: tools.map(chatTool), tool_choice: chatToolChoice(toolChoice) } : {}),
   }
 }
@@ -238,7 +252,15 @@ function parseResponses(result, fallbackModel) {
     name: String(item.name ?? ''),
     arguments: parseArguments(item.arguments),
   }))
-  return { content, toolCalls, model: result?.model || fallbackModel, tokenUsage: result?.usage ?? null }
+  const status = result?.status === 'incomplete' ? 'incomplete' : result?.status === 'failed' ? 'failed' : 'completed'
+  return {
+    content, toolCalls, model: result?.model || fallbackModel, tokenUsage: result?.usage ?? null,
+    completion: {
+      status,
+      finishReason: result?.incomplete_details?.reason ?? (status === 'completed' ? 'completed' : null),
+      incompleteDetails: result?.incomplete_details ?? null,
+    },
+  }
 }
 
 function parseChatCompletions(result, fallbackModel) {
@@ -251,7 +273,19 @@ function parseChatCompletions(result, fallbackModel) {
     name: String(call.function?.name ?? ''),
     arguments: parseArguments(call.function?.arguments),
   }))
-  return { content, toolCalls, model: result?.model || fallbackModel, tokenUsage: result?.usage ?? null }
+  return {
+    content, toolCalls, model: result?.model || fallbackModel, tokenUsage: result?.usage ?? null,
+    completion: chatCompletion(result?.choices?.[0]?.finish_reason ?? null),
+  }
+}
+
+function chatCompletion(finishReason) {
+  const incomplete = ['length', 'content_filter'].includes(finishReason)
+  return {
+    status: incomplete ? 'incomplete' : finishReason ? 'completed' : 'unknown',
+    finishReason,
+    incompleteDetails: incomplete ? { reason: finishReason } : null,
+  }
 }
 
 function parseArguments(value) {
@@ -276,4 +310,13 @@ function resolveEndpoint(value, apiStyle) {
 function positiveInteger(value, fallback) {
   const parsed = Number(value)
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
+}
+
+function configuredReasoningEffort(env) {
+  const value = env.MORI_LLM_REASONING_EFFORT?.trim().toLowerCase()
+  if (!value) return null
+  if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(value)) {
+    throw new Error(`MORI_LLM_REASONING_EFFORT 不支持：${value}`)
+  }
+  return value
 }

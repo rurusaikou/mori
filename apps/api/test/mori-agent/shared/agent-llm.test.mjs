@@ -27,6 +27,7 @@ test('Chat Completions transport keeps message roles and parses a native functio
   assert.equal(requestBody.tools[0].function.name, 'search_memory')
   assert.deepEqual(result.toolCalls, [{ id: 'call-1', name: 'search_memory', arguments: { query: '日语课' } }])
   assert.equal(result.tokenUsage.total_tokens, 12)
+  assert.equal(result.completion.status, 'unknown')
 })
 
 test('Responses transport round-trips function call and tool observation items', async () => {
@@ -61,6 +62,7 @@ test('Responses transport round-trips function call and tool observation items',
   assert.equal(requestBody.tools[0].name, 'search_memory')
   assert.deepEqual(result.toolCalls, [{ id: 'call-2', name: 'search_memory', arguments: { query: '老师' } }])
   assert.equal(result.content, '我记得你刚上完日语课。')
+  assert.equal(result.completion.status, 'completed')
 })
 
 test('Chat Completions stream emits text deltas and assembles fragmented tool arguments', async () => {
@@ -85,6 +87,7 @@ test('Chat Completions stream emits text deltas and assembles fragmented tool ar
   assert.equal(result.content, '你好，')
   assert.deepEqual(result.toolCalls, [{ id: 'stream-call', name: 'search_memory', arguments: { query: '日语课' } }])
   assert.deepEqual(events, [{ type: 'text_delta', delta: '你好，' }])
+  assert.equal(result.completion.status, 'unknown')
 })
 
 test('Responses stream emits text deltas and parses completed function call output', async () => {
@@ -113,6 +116,52 @@ test('Responses stream emits text deltas and parses completed function call outp
   assert.deepEqual(deltas, ['我来查一下。'])
   assert.deepEqual(result.toolCalls, [{ id: 'response-call', name: 'search_memory', arguments: { query: '日语课' } }])
   assert.equal(result.tokenUsage.total_tokens, 16)
+  assert.equal(result.completion.status, 'completed')
+})
+
+test('Agent transport forwards reasoning effort to both API styles', async () => {
+  const bodies = []
+  const fetchImpl = async (_url, request) => {
+    bodies.push(JSON.parse(request.body))
+    return jsonResponse({ status: 'completed', output: [], choices: [{ finish_reason: 'stop', message: { content: '好。' } }] })
+  }
+  const responses = createAgentLlm({ env: { MORI_LLM_ENDPOINT: 'http://llm.test/v1/responses', MORI_LLM_MODEL: 'm', MORI_LLM_API_STYLE: 'responses', MORI_LLM_REASONING_EFFORT: 'low' }, fetchImpl })
+  const chat = createAgentLlm({ env: { MORI_LLM_ENDPOINT: 'http://llm.test/v1/chat/completions', MORI_LLM_MODEL: 'm', MORI_LLM_API_STYLE: 'chat_completions', MORI_LLM_REASONING_EFFORT: 'none' }, fetchImpl })
+
+  await responses({ messages: [{ role: 'user', content: 'hi' }] })
+  await chat({ messages: [{ role: 'user', content: 'hi' }] })
+  assert.deepEqual(bodies[0].reasoning, { effort: 'low' })
+  assert.equal(bodies[1].reasoning_effort, 'none')
+})
+
+test('Responses stream preserves incomplete details instead of returning an ordinary empty result', async () => {
+  const events = [{ type: 'response.incomplete', response: {
+    status: 'incomplete', model: 'test-model', output: [], output_text: '',
+    incomplete_details: { reason: 'max_output_tokens' }, usage: { output_tokens: 500 },
+  } }]
+  const llm = createAgentLlm({
+    env: { MORI_LLM_ENDPOINT: 'http://llm.test/v1/responses', MORI_LLM_MODEL: 'test-model', MORI_LLM_API_STYLE: 'responses' },
+    fetchImpl: async () => sseResponse(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')),
+  })
+  const result = await llm.stream({ messages: [{ role: 'user', content: '今天听什么' }] })
+
+  assert.equal(result.completion.status, 'incomplete')
+  assert.equal(result.completion.finishReason, 'max_output_tokens')
+  assert.deepEqual(result.completion.incompleteDetails, { reason: 'max_output_tokens' })
+})
+
+test('Chat stream preserves finish_reason=length', async () => {
+  const chunks = [
+    { choices: [{ delta: { content: '' }, finish_reason: 'length' }], usage: { completion_tokens: 500 } },
+  ]
+  const llm = createAgentLlm({
+    env: { MORI_LLM_ENDPOINT: 'http://llm.test/v1/chat/completions', MORI_LLM_MODEL: 'test-model', MORI_LLM_API_STYLE: 'chat_completions' },
+    fetchImpl: async () => sseResponse(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n'),
+  })
+  const result = await llm.stream({ messages: [{ role: 'user', content: '今天听什么' }] })
+
+  assert.equal(result.completion.status, 'incomplete')
+  assert.equal(result.completion.finishReason, 'length')
 })
 
 function jsonResponse(value, status = 200) {

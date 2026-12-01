@@ -6,8 +6,21 @@ export function evaluateConversationCase(testCase, result) {
   if (testCase.expectedAny?.length && !testCase.expectedAny.some((phrase) => response.includes(phrase))) issues.push(`missing expected topic cue: ${testCase.expectedAny.join(' / ')}`)
   for (const phrase of testCase.forbidden ?? []) if (response.includes(phrase)) issues.push(`unsupported claim: ${phrase}`)
   evaluateAction(testCase.expectedAction, result?.action ?? null, issues)
+  evaluateDecisionType(testCase.expectedDecisionType, result, issues)
   if (testCase.responseMode === 'planned' && result?.action && !result?.meta?.runId) issues.push('planned action is missing run identity')
   return { id: testCase.id, category: testCase.category, severity: testCase.severity, passed: issues.length === 0, issues, response, action: result?.action ?? null, latencyMs: result?.meta?.latency ?? null }
+}
+
+function evaluateDecisionType(expected, result, issues) {
+  if (!expected) return
+  const action = result?.action ?? null
+  const proposal = result?.conversationContext?.conversationState?.pendingProposal ?? null
+  const actual = action?.type === 'playback_control' ? 'PLAYBACK_CONTROL'
+    : action?.intent === 'SEARCH' ? 'SEARCH'
+      : action?.intent === 'RECOMMEND' ? 'RECOMMEND'
+        : proposal?.status === 'AWAITING_CONFIRMATION' ? 'PROPOSAL'
+          : 'CHAT'
+  if (actual !== expected) issues.push(`decision type: expected ${expected}, got ${actual}`)
 }
 
 function evaluateAction(expected, actual, issues) {

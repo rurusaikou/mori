@@ -161,40 +161,51 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
     },
 
     async agent(state) {
-      logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
-      const modelStartedAt = Date.now()
-      let firstDeltaAt = null
-      const request = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
-      capabilityStage(logRun, 'agent_unified_model_started', {
-        modelCalls: logRun.modelCalls, messageCount: state.messages.length,
-        promptChars: state.messages.reduce((sum, message) => sum + String(message.content ?? '').length, 0),
-        toolCount: state.toolDefinitions.length, maxTokens: request.maxTokens,
-      })
-      // Forward model deltas immediately for a real visual stream. The accumulated copy is still
-      // used for final fact validation; if validation changes the answer, emitVerifiedText resets
-      // the provisional text before publishing the corrected result.
-      const chunks = []
-      const response = typeof agentLlm.stream === 'function' && onStreamEvent
-        ? await agentLlm.stream(request, (event) => {
-          if (event.type === 'text_delta') {
-            if (firstDeltaAt === null) {
-              firstDeltaAt = Date.now()
-              capabilityStage(logRun, 'agent_unified_first_delta', { ttftMs: firstDeltaAt - modelStartedAt })
-            }
-            chunks.push(event.delta)
-            onStreamEvent({ type: 'delta', text: event.delta })
-          }
+      const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
+      const initialAttempt = await runUnifiedModelAttempt({ agentLlm, request: initialRequest, onStreamEvent, logRun, phase: 'initial' })
+      let selectedAttempt = initialAttempt
+      let firstResponse = decisionResponse(initialAttempt.response)
+      let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion)
+      const attempts = [attemptLogData(initialAttempt, contract)]
+
+      // 只允许在尚未产生任何 Action 候选时重试。即使一个不完整响应里已经出现
+      // Tool Call，也不能再次调用模型，否则两个决策可能在断线边界被重复下发。
+      if (!contract.valid && firstResponse.toolCalls.length === 0) {
+        if (initialAttempt.chunks.length) onStreamEvent?.({ type: 'reset' })
+        const retryMessages = compactRetryMessages(state.messages)
+        capabilityStage(logRun, 'agent_decision_retry_started', {
+          reason: contract.reason, noActionCreated: true,
+          initialCompletion: initialAttempt.response.completion ?? null,
+          initialMessageCount: state.messages.length,
+          retryMessageCount: retryMessages.length,
+          initialPromptChars: promptChars(state.messages), retryPromptChars: promptChars(retryMessages),
         })
-        : await agentLlm(request)
-      logRun.model = response.model
-      const firstResponse = normalizeResponse(response)
-      if (!firstResponse.content.trim() && !firstResponse.toolCalls.length) {
+        const retryRequest = { ...initialRequest, messages: retryMessages }
+        const retryAttempt = await runUnifiedModelAttempt({ agentLlm, request: retryRequest, onStreamEvent, logRun, phase: 'empty_decision_retry' })
+        const retryResponse = decisionResponse(retryAttempt.response)
+        const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion)
+        attempts.push(attemptLogData(retryAttempt, retryContract))
+        capabilityStage(logRun, 'agent_decision_retry_completed', {
+          valid: retryContract.valid, decisionType: retryResponse.decisionType,
+          completion: retryAttempt.response.completion ?? null,
+          contentLength: retryResponse.content.length, toolCallCount: retryResponse.toolCalls.length,
+        })
+        selectedAttempt = retryAttempt
+        firstResponse = retryResponse
+        contract = retryContract
+      }
+
+      logRun.model = selectedAttempt.response.model
+      if (!contract.valid) {
         capabilityStage(logRun, 'agent_unified_model_invalid', {
-          reason: 'EMPTY_DECISION', tokenUsage: response.tokenUsage,
-          maxTokens: request.maxTokens, modelCalls: logRun.modelCalls,
-          modelLatencyMs: Date.now() - modelStartedAt,
+          reason: contract.reason, attempts,
+          actionCandidateCreated: firstResponse.toolCalls.length > 0,
+          fallback: 'DIRECT_RESPONSE_NO_ACTION', modelCalls: logRun.modelCalls,
         })
-        throw new Error('Agent LLM 输出额度耗尽或未生成回复与 Tool Call')
+        firstResponse = {
+          content: '我这次没有整理好怎么回应。你可以再说一次吗？',
+          toolCalls: [], decisionType: 'SAFE_FALLBACK',
+        }
       }
       const decisionView = describeUnifiedDecision(firstResponse, state.agentState)
       capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
@@ -202,21 +213,23 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       capabilityStage(logRun, 'agent_flow_decision', decisionView.decision)
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
       const directResponse = safePublicReply(playbackIssue ? safePlaybackFallback(playbackIssue) : firstResponse.content)
-      if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, chunks, directResponse)
+      if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, selectedAttempt.chunks, directResponse)
       if (!firstResponse.toolCalls.length) capabilityStage(logRun, 'agent_flow_result', {
-        status: 'DIRECT_RESPONSE', response: directResponse,
+        status: firstResponse.decisionType === 'SAFE_FALLBACK' ? 'SAFE_FALLBACK' : 'DIRECT_RESPONSE', response: directResponse,
       })
       capabilityStage(logRun, 'agent_unified_model_response', {
+        decisionType: firstResponse.decisionType,
         contentLength: firstResponse.content.length,
         toolCallCount: firstResponse.toolCalls.length,
         playbackFactIssue: playbackIssue,
-        tokenUsage: response.tokenUsage, modelCalls: logRun.modelCalls,
-        modelLatencyMs: Date.now() - modelStartedAt,
-        ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
-        streamed: firstDeltaAt !== null,
+        completion: selectedAttempt.response.completion ?? null,
+        tokenUsage: decisionTokenUsage(attempts), modelCalls: logRun.modelCalls,
+        modelLatencyMs: attempts.reduce((total, attempt) => total + attempt.modelLatencyMs, 0),
+        ttftMs: selectedAttempt.ttftMs,
+        streamed: selectedAttempt.ttftMs !== null,
       })
       return {
-        firstResponse, model: response.model, tokenUsage: response.tokenUsage,
+        firstResponse, model: selectedAttempt.response.model, tokenUsage: decisionTokenUsage(attempts),
         finalResponse: firstResponse.toolCalls.length ? null : directResponse,
         messages: [...state.messages, assistantMessage(firstResponse)],
         // pendingProposal 只对紧邻的下一条用户回复有效。如果该轮直接回答而没有
@@ -383,7 +396,15 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       logRun.model = response.model
       const final = normalizeResponse(response)
       if (final.toolCalls.length) throw new Error('Agent LLM 在无工具收尾轮仍返回 Tool Call')
-      const candidate = final.content.trim() || '我这轮没有组织好回答，你可以换个说法再告诉我。'
+      const finalIncomplete = ['incomplete', 'failed'].includes(response.completion?.status)
+      if (finalIncomplete) capabilityStage(logRun, 'agent_unified_model_invalid', {
+        phase: 'read_only_tool_final_response', reason: `FINAL_RESPONSE_${response.completion.status.toUpperCase()}`,
+        completion: response.completion, tokenUsage: response.tokenUsage,
+        actionCandidateCreated: false, fallback: 'READ_TOOL_SAFE_FALLBACK', modelCalls: logRun.modelCalls,
+      })
+      const candidate = !finalIncomplete && final.content.trim()
+        ? final.content.trim()
+        : '我拿到的信息还没有整理成可靠的回答。你可以再问我一次。'
       const playbackIssue = playbackFactIssue(candidate, state.agentState)
       const modelFinalResponse = playbackIssue ? safePlaybackFallback(playbackIssue) : candidate
       const finalResponse = safePublicReply(safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse))
@@ -440,6 +461,89 @@ function normalizeResponse(response) {
   }
 }
 
+function decisionResponse(response) {
+  const normalized = normalizeResponse(response)
+  return {
+    ...normalized,
+    decisionType: normalized.toolCalls.length ? 'TOOL_DECISION' : normalized.content.trim() ? 'DIRECT_RESPONSE' : 'INVALID',
+  }
+}
+
+function validateDecisionContract(response, completion = null) {
+  if (completion?.status === 'failed') return { valid: false, reason: 'MODEL_FAILED' }
+  if (completion?.status === 'incomplete') return { valid: false, reason: `MODEL_INCOMPLETE:${completion.finishReason ?? 'unknown'}` }
+  if (response.decisionType === 'TOOL_DECISION') return { valid: true, reason: null }
+  if (response.decisionType === 'DIRECT_RESPONSE') return { valid: true, reason: null }
+  return { valid: false, reason: 'EMPTY_DECISION' }
+}
+
+async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase }) {
+  logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
+  const startedAt = Date.now()
+  let firstDeltaAt = null
+  const chunks = []
+  capabilityStage(logRun, 'agent_unified_model_started', {
+    phase, modelCalls: logRun.modelCalls, messageCount: request.messages.length,
+    promptChars: promptChars(request.messages), toolCount: request.tools.length, maxTokens: request.maxTokens,
+  })
+  let response
+  try {
+    response = typeof agentLlm.stream === 'function' && onStreamEvent
+      ? await agentLlm.stream(request, (event) => {
+        if (event.type !== 'text_delta') return
+        // 空白增量不是用户可见首字，不能用于 TTFT；仍保留在累计内容中，
+        // 让最终 Decision Contract 判断它是否只是一个空回复。
+        if (firstDeltaAt === null && event.delta.trim()) {
+          firstDeltaAt = Date.now()
+          capabilityStage(logRun, 'agent_unified_first_delta', { phase, ttftMs: firstDeltaAt - startedAt })
+        }
+        chunks.push(event.delta)
+        onStreamEvent({ type: 'delta', text: event.delta })
+      })
+      : await agentLlm(request)
+  } catch (cause) {
+    capabilityStage(logRun, 'agent_unified_transport_failed', {
+      phase, error: cause instanceof Error ? cause.message : String(cause),
+      modelCalls: logRun.modelCalls, messageCount: request.messages.length,
+      promptChars: promptChars(request.messages), toolCount: request.tools.length,
+      maxTokens: request.maxTokens, modelLatencyMs: Date.now() - startedAt,
+      receivedTextLength: chunks.join('').length,
+    })
+    throw cause
+  }
+  return {
+    phase, response, chunks,
+    modelLatencyMs: Date.now() - startedAt,
+    ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
+  }
+}
+
+function compactRetryMessages(messages) {
+  const system = messages.find((message) => message.role === 'system')
+  const latestUser = messages.findLast((message) => message.role === 'user')
+  return [system, latestUser].filter(Boolean)
+}
+
+function promptChars(messages) {
+  return messages.reduce((sum, message) => sum + String(message.content ?? '').length, 0)
+}
+
+function attemptLogData(attempt, contract) {
+  const normalized = decisionResponse(attempt.response)
+  return {
+    phase: attempt.phase, valid: contract.valid, reason: contract.reason,
+    decisionType: normalized.decisionType, contentLength: normalized.content.length,
+    toolCallCount: normalized.toolCalls.length, completion: attempt.response.completion ?? null,
+    tokenUsage: attempt.response.tokenUsage ?? null,
+    modelLatencyMs: attempt.modelLatencyMs, ttftMs: attempt.ttftMs,
+  }
+}
+
+function decisionTokenUsage(attempts) {
+  if (attempts.length === 1) return attempts[0].tokenUsage
+  return { initialCall: attempts[0].tokenUsage, retryCall: attempts[1].tokenUsage }
+}
+
 /**
  * 将同一次 Unified 模型输出整理成面向排障的摘要视图。
  * Intent 来自实际 Tool/直接回复选择，Analysis 只复述模型当时可见的输入事实；
@@ -455,7 +559,7 @@ function describeUnifiedDecision(response, agentState) {
   }
   const intent = {
     // 无 Tool 时只能确认模型选择了直接回复；不能从自由文本再伪造更细的意图分类。
-    type: call ? (intentByTool[call.name] ?? 'UNKNOWN_TOOL') : 'DIRECT_RESPONSE',
+    type: call ? (intentByTool[call.name] ?? 'UNKNOWN_TOOL') : response.decisionType === 'SAFE_FALLBACK' ? 'UNRESOLVED' : 'DIRECT_RESPONSE',
     tool: call?.name ?? null,
     command: call?.arguments?.command ?? null,
     query: call?.arguments?.query ?? null,
@@ -477,7 +581,7 @@ function describeUnifiedDecision(response, agentState) {
   }
   const decision = call
     ? { route: 'TOOL', tool: call.name, arguments: call.arguments, provisionalResponse: response.content || null }
-    : { route: 'DIRECT_RESPONSE', tool: null, arguments: null, response: response.content }
+    : { route: response.decisionType === 'SAFE_FALLBACK' ? 'SAFE_FALLBACK' : 'DIRECT_RESPONSE', tool: null, arguments: null, response: response.content }
   return { intent, analysis, decision }
 }
 

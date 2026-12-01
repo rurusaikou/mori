@@ -35,7 +35,7 @@ MORI_LLM_TIMEOUT_MS=120000
 MORI_LLM_REASONING_EFFORT=none
 ```
 
-基础地址会自动补成 `/v1/chat/completions`。本地服务不要求鉴权时可省略 `MORI_LLM_API_KEY`；如果同一 `.env.local` 还保留远程 Key，设置 `MORI_LLM_SEND_API_KEY=false` 可确保它不会发往本地服务。本地 thinking 模型通常比远程服务慢，可用 `MORI_LLM_TIMEOUT_MS` 覆盖默认 30 秒；兼容服务支持时，`MORI_LLM_REASONING_EFFORT=none` 可避免结构化任务把输出额度消耗在隐藏推理。若服务不支持 `response_format.json_schema`，将 JSON 模式改为 `json_object`；连 `response_format` 也不支持时使用 `prompt_only`。
+基础地址会自动补成 `/v1/chat/completions`。本地服务不要求鉴权时可省略 `MORI_LLM_API_KEY`；如果同一 `.env.local` 还保留远程 Key，设置 `MORI_LLM_SEND_API_KEY=false` 可确保它不会发往本地服务。本地 thinking 模型通常比远程服务慢，可用 `MORI_LLM_TIMEOUT_MS` 覆盖默认 30 秒。`MORI_LLM_REASONING_EFFORT` 现在同时进入 Structured LLM 与 Agent LLM：Responses 使用 `reasoning.effort`，Chat Completions 使用 `reasoning_effort`；兼容服务支持时设为 `none` 或 `low`，避免隐藏推理消耗全部输出预算。不支持该字段的 Provider 应删除此配置，而不是伪装为已生效。若服务不支持 `response_format.json_schema`，将 JSON 模式改为 `json_object`；连 `response_format` 也不支持时使用 `prompt_only`。
 
 音乐画像只向模型发送四项标准化维度，不发送歌曲列表、Spotify 标识或用户身份；Agent 则按其最小上下文边界调用同一 transport。无论使用哪种协议，解析后仍执行现有 Schema/业务校验。页面确定性指标不受 LLM transport 影响；LLM 未配置、超时或格式不合法时继续使用现有降级逻辑。密钥只允许存在于 API 进程，不能放入 Extension。
 
@@ -76,7 +76,7 @@ MORI_AGENT_RUNTIME=graph
 # 或 MORI_AGENT_RUNTIME=legacy
 ```
 
-不要在一次失败请求中自动切换 Runtime 重跑，否则可能重复调用 Tool 或计划同一个播放动作。删除该配置即可恢复默认 Unified。Unified 使用 `mori-persona.md`、分层且有字符预算的 Context Builder 和真实 role 消息；Memory 注入会保留确认状态、来源、匹配理由和证据摘要。每轮最多执行一个 Tool，playback/search/recommend 会在执行前做条件式 Structured Understanding 授权，成功后复用现有 Extension 执行、Spotify 确认和 Action Result 回写。
+不要在一次失败请求中自动切换 Runtime 重跑，否则可能重复调用 Tool 或计划同一个播放动作。删除该配置即可恢复默认 Unified。Unified 使用 `mori-persona.md`、分层且有字符预算的 Context Builder 和真实 role 消息；Memory 注入会保留确认状态、来源、匹配理由和证据摘要。每轮最多执行一个 Tool，Unified Agent 是唯一语义决策者；playback/search/recommend 在执行前只经过确定性的参数、Evidence、权限与状态前置条件校验，成功后复用现有 Extension 执行、Spotify 确认和 Action Result 回写。
 
 Unified 支持从 `/agent/stream` 获取 SSE 增量文本；旧 Runtime 也兼容该端点，但只发送最终结果。流式回复若随后转入 Tool，会先发 reset 事件，再在 Observation 后流式输出最终回复。流式播放状态仍受现有事实保护。
 

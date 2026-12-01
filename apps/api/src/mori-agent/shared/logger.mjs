@@ -29,7 +29,7 @@ export function recentCapabilityLogs() { return debugRuns.slice(-100) }
 
 export function formatCapabilityLogLine(entry) {
   const time = localTime(entry.timestamp)
-  const level = ['failed', 'agent_error', 'agent_client_action_failed', 'agent_unified_model_invalid'].includes(entry.stage) ? '错误' : '信息'
+  const level = ['failed', 'agent_error', 'agent_client_action_failed', 'agent_unified_model_invalid', 'agent_unified_transport_failed'].includes(entry.stage) ? '错误' : '信息'
   const source = entry.source === 'test' ? '测试' : entry.source === 'debug' ? '调试' : '真实'
   return `${time} [${source}] [${level}] [mori_agent/${entry.capability}/${entry.stage}] ${describeStage(entry)}`
 }
@@ -96,6 +96,10 @@ function describeStage(entry) {
     agent_unified_model_response: () => `${identity}：Unified 模型性能与输出规模。${readable(eventData(entry))}。`,
     agent_unified_model_started: () => `${identity}：开始 Unified 模型调用。${readable(eventData(entry))}。`,
     agent_unified_first_delta: () => `${identity}：收到 Unified 模型首个文本增量。${readable(eventData(entry))}。`,
+    agent_decision_retry_started: () => `${identity}：首次模型调用未形成 Action，开始一次受控决策重试。${readable(eventData(entry))}。`,
+    agent_decision_retry_completed: () => `${identity}：受控决策重试结束。${readable(eventData(entry))}。`,
+    agent_unified_model_invalid: () => `${identity}：模型未交付有效的 DIRECT_RESPONSE 或 TOOL_DECISION。${readable(eventData(entry))}。`,
+    agent_unified_transport_failed: () => `${identity}：Agent LLM Transport 失败。${readable(eventData(entry))}。`,
     agent_unified_final_response: () => `${identity}：读取型 Tool 收尾模型完成。${readable(eventData(entry))}。`,
     agent_flow_input: () => `${identity}：【1/6 用户输入】${readable(eventData(entry))}。`,
     agent_flow_intent: () => `${identity}：【2/6 Agent 意图识别】${readable(eventData(entry))}。`,

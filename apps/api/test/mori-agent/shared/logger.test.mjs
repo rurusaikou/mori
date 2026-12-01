@@ -42,6 +42,16 @@ test('formats the Unified flow as readable diagnostic blocks', () => {
   assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_flow_result', status: 'ACTION_PLANNED' }), /【最终结果】/)
 })
 
+test('formats retry, invalid decision, and transport failure diagnostics', () => {
+  const base = { source: 'runtime', timestamp: '2026-12-01T12:00:00.000Z', runId: 'retry-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.3' }
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_decision_retry_started', reason: 'EMPTY_DECISION' }), /受控决策重试/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_decision_retry_completed', valid: false }), /重试结束/)
+  assert.match(formatCapabilityLogLine({ ...base, stage: 'agent_unified_model_invalid', attempts: [] }), /DIRECT_RESPONSE 或 TOOL_DECISION/)
+  const failed = formatCapabilityLogLine({ ...base, stage: 'agent_unified_transport_failed', phase: 'initial', error: 'disconnect' })
+  assert.match(failed, /Transport 失败/)
+  assert.match(failed, /\[错误\]/)
+})
+
 test('formats agent tool stages as readable Chinese text', () => {
   const line = formatCapabilityLogLine({ timestamp: '2026-11-09T12:00:00.000Z', runId: 'agent-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v0.2', model: 'test', stage: 'agent_tool_call', name: 'search_memory' })
   assert.match(line, /Agent 选择调用 Tool/)
