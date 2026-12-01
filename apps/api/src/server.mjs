@@ -24,6 +24,9 @@ import { createMemoryRoutes } from './routes/memory.mjs'
 import { createMemoryCapability } from './mori-agent/brain/capabilities/memory/memory.service.mjs'
 import { createSongUnderstandingAgent } from './mori-agent/perception/song-understanding/song-understanding-agent.mjs'
 import { createSongEvidenceProviders } from './mori-agent/perception/song-understanding/providers.mjs'
+import { createMusicKnowledgeProviders } from './mori-agent/perception/song-understanding/providers.mjs'
+import { createMusicKnowledgeLookup } from './mori-agent/perception/song-understanding/music-knowledge-lookup.mjs'
+import { createTrackInsightRepository } from './mori-agent/perception/song-understanding/insight-repository.mjs'
 import { createPostTurnMemoryProcessor } from './mori-agent/brain/memory/post-turn-processor.mjs'
 
 const port = Number(process.env.MORI_API_PORT || 3211)
@@ -58,15 +61,20 @@ const postTurnMemoryProcessor = createPostTurnMemoryProcessor({
   logInfo,
   logError,
 })
+const trackInsightRepository = createTrackInsightRepository()
 const songUnderstandingAgent = createSongUnderstandingAgent({
   llm: structuredLlm,
   resolveFeatures: (isrc) => featureStore.get(isrc),
   providers: createSongEvidenceProviders(),
+  repository: trackInsightRepository,
   logInfo,
   logError,
 })
+const musicKnowledgeLookup = createMusicKnowledgeLookup({
+  providers: createMusicKnowledgeProviders(), cache: trackInsightRepository, logInfo, logError,
+})
 const handleAgentRequest = createAgentRoutes({
-  productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', memoryRepository, memoryUserId, songUnderstandingAgent }),
+  productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', memoryRepository, memoryUserId, songUnderstandingAgent, musicKnowledgeLookup }),
   playgroundAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, logSource: 'debug' }),
   memoryRepository,
   memoryUserId,

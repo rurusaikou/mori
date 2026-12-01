@@ -144,6 +144,41 @@ test('unified runtime allows one read-only tool and feeds its observation back a
   assert.equal(result.action, undefined)
 })
 
+test('music knowledge lookup reuses get_track_insight without an internal verifier model', async () => {
+  const requests = []
+  let lookupCalls = 0
+  const runtime = createMoriAgent(async (value) => {
+    requests.push(value)
+    if (requests.length === 1) return {
+      content: '', model: 'unified-test', tokenUsage: { total_tokens: 9 },
+      toolCalls: [{ id: 'knowledge-call', name: 'get_track_insight', arguments: {
+        entity: { type: 'track', name: '人间', artist: '徐佳莹' }, aspect: 'facts', refresh: true,
+      } }],
+    }
+    return { content: '我确认她没有这首歌。', toolCalls: [], model: 'unified-test', tokenUsage: { total_tokens: 8 } }
+  }, {
+    runtime: 'unified', persona: 'Mori Persona', logSource: 'test',
+    musicKnowledgeLookup: async (query) => {
+      lookupCalls += 1
+      assert.equal(query.refresh, true)
+      return {
+        lookupId: 'lookup-1', outcome: 'not_found', assessment: 'insufficient', facts: [],
+        providersChecked: ['wikidata'], retrievedAt: new Date().toISOString(),
+        responseConstraint: '我在Wikidata中没有查到与徐佳莹的《人间》精确匹配的记录。这里只能说明当前查询范围未找到，不能据此断言它绝对不存在。',
+      }
+    },
+  })
+  const result = await runtime.execute({ ...base, userMessage: '徐佳莹有《人间》这首歌吗？', currentTrack: null, playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' } })
+
+  assert.equal(result.success, true, result.error)
+  assert.equal(requests.length, 2)
+  assert.equal(lookupCalls, 1)
+  assert.equal(result.meta.modelCalls, 2)
+  assert.match(requests[1].messages.at(-1).content, /not_found/)
+  assert.match(result.finalResponse, /当前查询范围未找到/)
+  assert.doesNotMatch(result.finalResponse, /确认她没有/)
+})
+
 test('unified runtime clears provisional text before tool observation and streams final reply', async () => {
   let calls = 0
   const agentLlm = async () => { throw new Error('stream path expected') }

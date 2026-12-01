@@ -28,7 +28,22 @@ const TOOL_PARAMETERS = {
     type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false,
   },
   get_music_context: { type: 'object', properties: {}, required: [], additionalProperties: false },
-  get_track_insight: { type: 'object', properties: {}, required: [], additionalProperties: false },
+  get_track_insight: {
+    type: 'object',
+    properties: {
+      entity: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['artist', 'track', 'album'] },
+          name: { type: 'string' }, artist: { type: 'string' }, version: { type: 'string' },
+        },
+        required: ['type', 'name'], additionalProperties: false,
+      },
+      aspect: { type: 'string', enum: ['facts', 'background', 'lyrics', 'interpretation', 'latest'] },
+      refresh: { type: 'boolean' },
+    },
+    required: [], additionalProperties: false,
+  },
   search_music: {
     type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
     required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'target'], additionalProperties: false,
@@ -313,11 +328,23 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           if (validationError) observation = { ok: false, error: validationError }
           else {
             try {
+              if (call.name === 'get_track_insight' && args.entity) capabilityStage(logRun, 'agent_music_knowledge_started', {
+                entity: args.entity, aspect: args.aspect ?? 'facts', refresh: args.refresh === true,
+              })
               const result = await tool.execute(args)
               observation = { ok: true, result }
+              if (call.name === 'get_track_insight' && result.knowledge) capabilityStage(logRun, 'agent_music_knowledge_completed', {
+                lookupId: result.knowledge.lookupId, aspect: args.aspect ?? 'facts', cacheHit: result.knowledge.cacheHit,
+                outcome: result.knowledge.outcome, assessment: result.knowledge.assessment,
+                providersChecked: result.knowledge.providersChecked, factCount: result.knowledge.facts.length,
+                retrievalLatencyMs: result.knowledge.retrievalLatencyMs ?? 0, modelCalls: logRun.modelCalls,
+              })
               action = clientAction(result, tool.name)
             } catch (cause) {
               observation = { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+              if (call.name === 'get_track_insight') capabilityStage(logRun, 'agent_music_knowledge_failed', {
+                entity: args.entity ?? null, aspect: args.aspect ?? null, error: observation.error,
+              })
             }
           }
         }
@@ -445,7 +472,16 @@ function routeAfterTool(state) {
 function validateToolArguments(name, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool 参数必须是 JSON 对象'
   if (name === 'search_memory') return typeof args.query === 'string' && args.query.trim() && Object.keys(args).every((key) => key === 'query') ? null : 'search_memory 只接受非空 query'
-  if (['get_music_context', 'get_track_insight'].includes(name)) return Object.keys(args).length ? `${name} 不接受参数` : null
+  if (name === 'get_music_context') return Object.keys(args).length ? `${name} 不接受参数` : null
+  if (name === 'get_track_insight') {
+    if (!Object.keys(args).length) return null
+    if (Object.keys(args).some((key) => !['entity', 'aspect', 'refresh'].includes(key))) return 'get_track_insight 包含未知参数'
+    if (!args.entity || typeof args.entity !== 'object' || Array.isArray(args.entity)) return 'get_track_insight.entity 必须是对象'
+    if (!['artist', 'track', 'album'].includes(args.entity.type) || typeof args.entity.name !== 'string' || !args.entity.name.trim()) return 'get_track_insight.entity 无效'
+    if (args.aspect !== undefined && !['facts', 'background', 'lyrics', 'interpretation', 'latest'].includes(args.aspect)) return 'get_track_insight.aspect 无效'
+    if (args.refresh !== undefined && typeof args.refresh !== 'boolean') return 'get_track_insight.refresh 无效'
+    return null
+  }
   if (name === 'propose_music') { try { normalizeConditions(args.conditions) } catch (error) { return error.message } }
   if (name === 'propose_music') return typeof args.query === 'string' && args.query.trim() && typeof args.response === 'string' && args.response.trim()
     ? null : 'propose_music 参数结构无效'
