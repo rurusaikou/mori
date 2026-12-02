@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { END, START, StateGraph, Annotation } from '@langchain/langgraph'
 import { agentStep } from '../shared/agent-types.mjs'
 import { capabilityStage } from '../shared/logger.mjs'
-import { MORI_AGENT_PROMPT_VERSION } from '../expression/prompts.mjs'
+import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../expression/prompts.mjs'
 import {
   isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
   safeMusicFactFallback, safePlaybackFallback,
@@ -30,7 +30,6 @@ const TOOL_PARAMETERS = {
   search_memory: {
     type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false,
   },
-  get_music_context: { type: 'object', properties: {}, required: [], additionalProperties: false },
   get_track_insight: {
     type: 'object',
     properties: {
@@ -48,18 +47,17 @@ const TOOL_PARAMETERS = {
     required: [], additionalProperties: false,
   },
   search_music: {
-    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
-    required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'target'], additionalProperties: false,
+    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
+    required: ['query', 'excludeCurrentTrack', 'target'], additionalProperties: false,
   },
   recommend_music: {
-    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema },
-    required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'authorizationSource', 'conditions'], additionalProperties: false,
+    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, continueSelection: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema },
+    required: ['query', 'excludeCurrentTrack', 'continueSelection', 'authorizationSource', 'conditions'], additionalProperties: false,
   },
   playback_control: {
     type: 'object', properties: {
       command: { type: 'string', enum: ['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'] },
-      authorizationQuote: { type: 'string' },
-    }, required: ['command', 'authorizationQuote'], additionalProperties: false,
+    }, required: ['command'], additionalProperties: false,
   },
   record_music_feedback: { type: 'object', properties: { reference: { type: 'string', enum: ['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'] }, stance: { type: 'string', enum: ['LIKE','DISLIKE','SKIP'] }, scope: { type: 'string', enum: ['SESSION','LONG_TERM'] }, authorizationQuote: { type: 'string' } }, required: ['reference','stance','scope','authorizationQuote'], additionalProperties: false },
   propose_music: {
@@ -69,7 +67,7 @@ const TOOL_PARAMETERS = {
   },
 }
 
-const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。只要回复是在询问用户是否要听某类音乐，就必须使用不执行播放的 propose_music，不能只在普通文本里提出可被下一轮接受的音乐建议；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。用户只给出很短的感受时简短承接，不猜测多个原因，不把回复扩写成心理分析。'
+
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -145,10 +143,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         currentTrack: agentState.currentTrack,
         historyCount: agentState.conversationHistory.length,
       })
-      const runtimeTools = createRuntimeTools(agentState, options, musicSearchMode, context)
+      const runtimeTools = createRuntimeTools(agentState, { ...options, readSongEvidence: true }, musicSearchMode, context)
       const hasCurrentTrack = agentState.playbackState.status !== 'none'
         && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
-      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'playback_control' || hasCurrentTrack)
+      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'get_music_context' && (tool.name !== 'playback_control' || hasCurrentTrack))
       safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
       const toolDefinitions = tools.map((tool) => ({
         name: tool.name,
@@ -157,9 +155,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       }))
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
-      const built = buildMoriContext({ persona, state: agentState, relevantMemory })
+      const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability })
       const messages = [
-        { role: 'system', content: `${built.system}\n\n${TOOL_LIMIT}` },
+        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}` },
         ...built.messages.slice(1),
       ]
       capabilityStage(logRun, 'agent_unified_context_ready', {
@@ -298,6 +296,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       let actionRejection = null
       let musicFeedback = null
       let feedbackResponse = null
+      let activeMusicRequest = null
       let retractedFact = null
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
@@ -373,7 +372,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                 const likes = trackFacts.filter((v) => v.tags.includes('preference')).map((v) => v.track.uri)
                 const explicit = new Set((state.agentState.conversationState.musicFeedback ?? []).map((v) => v.track.uri))
                 args = { ...args, excludeUris: [...new Set([...args.excludeUris, ...dislikes.filter((uri) => !explicit.has(uri))])], preferredUris: [...new Set([...(args.preferredUris ?? []), ...likes.filter((uri) => !explicit.has(uri))])] }
-                if (call.arguments.excludeCurrentTrack && state.agentState.currentTrack?.uri) musicFeedback = recordFeedback({ reference: 'CURRENT_TRACK', stance: 'SKIP', scope: 'SESSION', authorizationQuote: call.arguments.authorizationQuote }, state.agentState)
+                // Changing tracks is navigation, not evidence of dislike or a SKIP preference.
+                // Persist feedback only for an explicit record_music_feedback decision.
               }
               capabilityStage(logRun, 'agent_action_authorized', {
                 tool: call.name, source: policy.source, authorizationQuote: policy.evidence,
@@ -412,7 +412,14 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                 }
               }
               action = clientAction(result, tool.name)
-              if (action && authorizedActionId) action.actionId = authorizedActionId
+              if (action && authorizedActionId) {
+                action.actionId = authorizedActionId
+                if (action.type === 'music_request') activeMusicRequest = {
+                  intent: action.intent, query: action.query,
+                  ...(action.target ? { target: action.target } : {}),
+                  ...(action.conditions ? { conditions: action.conditions } : {}),
+                }
+              }
             } catch (cause) {
               observation = { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
               if (call.name === 'get_track_insight') capabilityStage(logRun, 'agent_music_knowledge_failed', {
@@ -477,7 +484,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
         context: (action || proposal || actionRejection || feedbackResponse) ? {
           ...state.context,
-          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
+          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(activeMusicRequest ? { activeMusicRequest } : {}), ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
         } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
         trace: [agentStep(state.runId, 'UNIFIED_TOOL_RESULT', { observations })],
       }
@@ -487,7 +494,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
       const modelStartedAt = Date.now()
       let firstDeltaAt = null
-      const request = { messages: state.messages, tools: [], toolChoice: 'none', maxTokens: 500, signal }
+      const request = { messages: [{ ...state.messages[0], content: `${state.messages[0].content}\n\n${UNIFIED_READ_RESPONSE_PROMPT}` }, ...state.messages.slice(1)], tools: [], toolChoice: 'none', maxTokens: 500, signal }
       capabilityStage(logRun, 'agent_unified_model_started', {
         phase: 'read_only_tool_final_response', modelCalls: logRun.modelCalls,
         messageCount: state.messages.length, maxTokens: request.maxTokens,
@@ -567,7 +574,6 @@ function routeAfterTool(state) {
 function validateToolArguments(name, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool 参数必须是 JSON 对象'
   if (name === 'search_memory') return typeof args.query === 'string' && args.query.trim() && Object.keys(args).every((key) => key === 'query') ? null : 'search_memory 只接受非空 query'
-  if (name === 'get_music_context') return Object.keys(args).length ? `${name} 不接受参数` : null
   if (name === 'get_track_insight') {
     if (!Object.keys(args).length) return null
     if (Object.keys(args).some((key) => !['entity', 'aspect', 'refresh'].includes(key))) return 'get_track_insight 包含未知参数'
@@ -730,7 +736,7 @@ function describeUnifiedDecision(response, agentState) {
     query: call?.arguments?.query ?? null,
     target: call?.arguments?.target ?? null,
   }
-  const quote = call?.arguments?.authorizationQuote
+  const quote = call?.arguments?.authorizationQuote ?? (isMusicSideEffectTool(call?.name) ? agentState.userMessage : null)
   const analysis = {
     // 这里只记录模型决策时可见、可复核的事实，不声称这是模型隐藏思维过程。
     latestMessage: agentState.userMessage,

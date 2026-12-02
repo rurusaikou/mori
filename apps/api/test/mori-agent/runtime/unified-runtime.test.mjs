@@ -44,6 +44,8 @@ test('unified runtime uses persona context and preserves real conversation roles
   assert.equal(request.maxTokens, 500)
   assert.equal(request.messages[1].content, '昨天在日语课上聊了很久')
   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), true)
+  assert.equal(request.tools.some((tool) => tool.name === 'get_music_context'), false)
+  assert.equal('authorizationQuote' in request.tools.find((tool) => tool.name === 'recommend_music').parameters.properties, false)
 })
 
 test('unified runtime does not expose playback controls without a current track', async () => {
@@ -164,13 +166,14 @@ test('unified direct music facts are held until checked and unsupported titles n
   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
 })
 
-test('music fact gate preserves safe conversation sentences around an unsupported title', async () => {
+test('music fact gate replaces the entire unsupported response rather than exposing dependent fragments', async () => {
   const runtime = createMoriAgent(async () => ({
     content: '原来是这样呀！老师能和老公团聚，听起来很开心。《未核实歌曲》是她最有名的作品。',
     toolCalls: [], model: 'unified-test', tokenUsage: null,
   }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
   const result = await runtime.execute({ ...base, userMessage: '老师要去美国和老公团聚' })
-  assert.match(result.finalResponse, /老师能和老公团聚/)
+  assert.match(result.finalResponse, /没有可靠依据|没有核实/)
+  assert.doesNotMatch(result.finalResponse, /最有名的作品/)
   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
 })
 

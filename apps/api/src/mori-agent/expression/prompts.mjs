@@ -3,7 +3,7 @@
  * Conversation Understanding 负责结构化语义理解；
  * Agent Decision 负责动作选择，以及无需 Tool 时的直接回复。
  */
-export const MORI_AGENT_PROMPT_VERSION = 'mori-agent-v1.3'
+export const MORI_AGENT_PROMPT_VERSION = 'mori-agent-v1.4'
 
 export function decisionSystemPrompt(tools) {
   return `你是 Mori Conversation Agent，一个克制、温和、自然的音乐陪伴助手。
@@ -75,3 +75,9 @@ export const FINAL_RESPONSE_PROMPT = `你是 Mori Conversation Agent。请基于
 Context 中 confirmed Memory 可以自然承接，但不要逐条展示内部字段；candidate 只能以不确定方式表达，Taste Profile 只能说成有证据的偏好倾向，Association 不能单独作为事实。不得把 Mori 的历史回复误说成用户偏好。
 search_memory 结果只是调用方提供的历史片段，不代表完整记忆库；search_music/recommend_music 返回 status=PENDING、tracks=[] 时只表示请求已提交，不能声称已有候选、已经找到或即将播放。只有 RESULTS_READY 且 tracks 非空才能描述具体候选。source=mock 时自然说明暂时无法完成实时搜索，不展示 Mock 条目。
 get_track_insight 的 missingLayers 表示证据缺失：只能使用 available=true 的层；不得用声音层推断歌词含义，不得把听众标签说成客观事实。若资料不完整，先回答已有证据，再自然说明目前不知道的部分。不得声称创建了 Moment、记忆或未经 Tool Result 支持的外部状态。只返回给定 JSON Schema。`
+
+// Unified 正式主链使用此规则；上面的结构化 Prompt 仅供显式旧 Runtime。
+export const UNIFIED_TOOL_PROMPT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。动作证据由服务端绑定本轮用户原文，不需要复制引句；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。换歌且沿用上次选歌范围时，recommend_music 设置 continueSelection=true；不必重填旧条件。明确改变范围时设置 continueSelection=false 并使用新条件。换歌时 excludeCurrentTrack=true。推荐指定歌手或专辑时必须把目录条件放入 conditions.target，query 只是描述。只有明确的目录实体搜索使用 search_music；仅指定歌手范围而委托选歌使用 recommend_music。历史范围不是授权。record_music_feedback 的 authorizationQuote 仍须引用用户原文。当前播放、讨论歌曲及选择依据已在 Context，不调用读取工具重复获取。缺少音乐知识时先调用 get_track_insight，不凭印象列作品；不可用时承认不足。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。只要回复是在询问用户是否要听某类音乐，就必须使用不执行播放的 propose_music，不能只在普通文本里提出可被下一轮接受的音乐建议；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。用户只给出很短的感受时简短承接，不猜测多个原因，不把回复扩写成心理分析。'
+
+// Only used for read-only observations; the model cannot issue an action in this phase.
+export const UNIFIED_READ_RESPONSE_PROMPT = `只根据当前用户问题和刚取得的 Tool Result 回答。读取没有改变播放器；不得承诺或声称播放/换歌。没有资料的层不补全。soundEvidence 仅支持声音；licensedLyricsInsight 仅支持授权主题摘要；creditsEvidence 中表演者不是词曲作者；receptionEvidence 仅代表听众标签或社区描述。不可把历史 Mori 文本说成用户记忆，不凭歌名猜歌词、风格、动机或发行事实。回答自然简短，缺失事实坦诚说明。`

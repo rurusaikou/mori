@@ -1,0 +1,1302 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 580cb24..1dff6c5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,13 @@
+ # Changelog
+ 
++## 2026-12-02 — Unified v1.4 regression fixes (cumulative patch)
++
++- Action Policy：对用户明确禁止的音乐操作执行确定性拒绝（`ACTION_NEGATED`），即使 Unified Agent 错选副作用 Tool 也不执行；允许用户在后续分句明确更改请求。此保护是保守的拒绝边界，而不是完整语义授权证明。
++- Unified Runtime：正常换歌不再自动写入 `SKIP` 反馈；用户明确的 LIKE/DISLIKE/SKIP 仍通过 `record_music_feedback` 记录，排除当前 URI 仍然生效。
++- Context：明确标注当前歌曲的操作归属未确认，不从曲目 URI 与历史 Action 的匹配推断播放因果关系。
++- Extension MusicController：为播放请求加入本地 generation，阻止旧定时器/旧异步 provider 读取覆盖较新的播放目标；确认过程对被后续请求替代的操作拒绝确认。SDK 事件缺乏动作 ID 时，同 URI 的迟到事件仍无法严格区分。
++- 测试：补充否定表达、正常切歌不等于负面评价、不同播放请求隔离和旧 provider 异步读取的回归覆盖。实时 LLM、Spotify 账号联调和完整构建尚未验证。
++
+ ## 2026-11-11 — Draggable playback progress
+ 
+ - Mini Player 与完整播放器的进度条支持鼠标、触控板、触屏和键盘调整播放位置。
+diff --git a/apps/api/README.md b/apps/api/README.md
+index cc4a7d3..5bdc105 100644
+--- a/apps/api/README.md
++++ b/apps/api/README.md
+@@ -89,7 +89,7 @@ MORI_WIKIMEDIA_LLM_INPUT_ALLOWED=true
+ MORI_WIKIMEDIA_CACHE_ALLOWED=true
+ ```
+ 
+-Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。当前实现未把 Spotify Content 放入音乐知识链，也未接入歌词源。
++Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM；Unified 的当前歌曲分析也直接读取已有证据，由对话模型完成收尾表达。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。当前实现未把 Spotify Content 放入音乐知识链，也未接入歌词源。
+ 
+ 固定多轮回归样例可用 Mock 随 `pnpm test:api` 离线运行；要用当前配置的真实模型逐条评估，可运行：
+ 
+diff --git a/apps/api/src/mori-agent/README.md b/apps/api/src/mori-agent/README.md
+index c137041..125012d 100644
+--- a/apps/api/src/mori-agent/README.md
++++ b/apps/api/src/mori-agent/README.md
+@@ -103,10 +103,20 @@ Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写
+ 
+ ## MC-025：Unified 动作边界与真实音乐结果（实施版）
+ 
+-- Unified 中第一轮 Conversation Model 是唯一的语义决策者；`runtime/action-policy.mjs` 只校验 Tool、参数、当前轮原文 Evidence、待确认提议与播放前置条件。错误或陈旧的 `authorizationQuote` 会拒绝动作，Runtime 不替模型修复后继续执行。拒绝的副作用不再进入自由收尾模型；Evidence 不是独立的语义授权证明。
++- Unified 中第一轮 Conversation Model 是唯一的语义决策者；`runtime/action-policy.mjs` 只校验 Tool、参数、当前轮原文 Evidence、待确认提议与播放前置条件。Unified 音乐动作的 Tool Schema 不再要求模型复制 `authorizationQuote`，Policy 从当前真实用户原文绑定证据；兼容调用若仍提交显式引句，则错误或陈旧引句仍被拒绝。拒绝的副作用不再进入自由收尾模型；Evidence 不是独立的语义授权证明。
+ - 正式 API 签发独立 `actionId`、一次性结果 token、关联 `runId/exchangeId`、执行截止和回写有效期。Extension 回写 `lifecycle=FINISHED` 与业务 `outcome`，分离 `selectedTrack` 和 `observedPlayback`；HTTP 200 或流程结束不意味着歌曲已经播放。校验与相关测试见 `routes/action-result-contract.mjs`。当前 pending 注册表在 API 内存中，重启恢复及跨客户端操作竞争仍未解决。
+ - `shared/music-request.mjs` 定义结构化目录目标、推荐条件、歌曲反馈与依据。`search_music` 在完整可读取个人曲库中匹配歌曲、歌手、专辑、版本，排除拒绝 URI 后再进行 Spotify 目录搜索兜底。简繁字转换使用通用字符映射，不为某位歌手硬编码；不保证所有别名或译名命中。
+ - `recommend_music` 的情景/期望特征与目录实体分离；Extension 按已有曲库、明确反馈、缓存歌曲特征与真实画像排序。`POST /music-features` 只读已有 MeloData 缓存，不现场调用第三方分析。缺少特征时不虚构实际节奏或情绪，并将缺失信息作为推荐依据的一部分。
+ - 推荐执行依据及业务结果以 `musicAction` 随 assistant 消息进入后续 Context；历史音乐事实位于独立 system 上下文，不再拼接进用户原话。Unified 的文本增量实时进入视觉层，Tool 路由或事实修正用 `reset` 撤回临时内容。模型必须交付 `DIRECT_RESPONSE` 或 `TOOL_DECISION`；Transport 保留 Provider 的完成状态。首次未产生任何 Tool Call 的空决策或不完整决策才允许使用精简上下文重试一次，已经出现 Tool Call 时绝不重试或执行该不完整结果。
+ - Unified 主链另输出七个可读诊断阶段：用户输入、意图识别、可复核决策依据、Agent 决策、Tool 调用、Tool 结果和最终结果。“决策依据”只记录输入状态与模型实际输出，不记录或猜测模型隐藏思维过程。
+ - `record_music_feedback` 记录明确关联歌曲的 LIKE/DISLIKE/SKIP；短期反馈与长期反馈分离，跨日本地保留有限的明确长期反馈，复用相关 confirmed Memory。个人曲库属于当前账号可读数据，不等价于用户明确喜欢每首歌。播放器和真实模型联调仍需要在本地完成。
++
++## Unified v1.4：2026-12-02 多轮播放与知识闭环修订
++
++- **问题与根因**：真实对话中播放确认超时后仍沿用旧失败文案；无选歌依据时编造用户偏好；换歌重复读取 Context，且授权引句复制错误造成拒绝；未验证作品删句后残留无依据描述。
++- **主链**：`runtime/unified-runtime.mjs` 使用 `expression/prompts.mjs` 的 Unified Prompt；不再暴露重复读取的 `get_music_context`，但保留旧 Runtime 的回退实现。普通对话和动作规划仍为一次模型决策（已有空决策重试例外）；显式知识读取最多另一次对话模型调用。Unified 的 `get_track_insight` 直接读取歌曲证据，不再调用内部分析模型；各已配置歌曲证据源的请求预算为 3 秒，旧 Runtime 仍保留分析接口。
++- **上下文**：`activeMusicRequest` 保存上次选歌条件，不是新的授权；`recommend_music.continueSelection` 由本轮模型明确选择，Policy 复用已有歌手/专辑/特征范围，排除当前 URI，不继承单曲标题和版本。`lastMusicSelection` 保存真实选中结果及依据，避免 12 条历史窗口丢失。当前播放和历史超时并存，不把超时升级为成功或臆断操作来源。
++- **执行**：`recommendationEvidence` 兼容字段现同时支持 SEARCH 和 RECOMMEND 的真实排序依据。Extension 使用确认目标 URI 的实际 SDK/Web API 观察作为动作结果，避免确认成功后再次读取到陈旧状态；未确认时不重复播放，不声称成功。
++- **知识/事实**：外部知识源仍需显式配置并授权（见 API README）。无法核实的回复整体降级，不保留有潜在依赖的句子；读取成功但所问事实不受支持时也使用来源限制。轻量检查不是完备语义验证器。
++- **验证**：离线回归覆盖证据绑定、范围继承、超时与新播放并存、选歌依据回写、证据读取无内部 LLM、全段降级。真实模型新增歌手范围、换歌和超时追问评测。当前补丁环境无法安装项目依赖，完整 Runtime/构建、真实模型、Spotify 及 Provider 联调仍需在项目环境完成。
++- **遗留**：不自动改变数据使用权限，不新建知识库或 Agent；旧 Runtime 尚有人工回退及测试依赖，暂不删除。模型意图准确率、未授权误操作率、延迟和任意自然语言事实的准确性不能由这些确定性测试保证。
+diff --git a/apps/api/src/mori-agent/action/tools/get-track-insight.mjs b/apps/api/src/mori-agent/action/tools/get-track-insight.mjs
+index ec2399d..ce87c87 100644
+--- a/apps/api/src/mori-agent/action/tools/get-track-insight.mjs
++++ b/apps/api/src/mori-agent/action/tools/get-track-insight.mjs
+@@ -2,7 +2,7 @@
+  * 读取型音乐 Tool：显式实体查询走确定性的 Music Knowledge Lookup；没有查询参数时继续
+  * 兼容现有 targetTrack Song Understanding。Lookup 内部不调用 LLM，主链最多两次模型调用。
+  */
+-export function createGetTrackInsightTool(context, songUnderstandingAgent, musicKnowledgeLookup) {
++export function createGetTrackInsightTool(context, songUnderstandingAgent, musicKnowledgeLookup, { readSongEvidence = false } = {}) {
+   return {
+     name: 'get_track_insight',
+     description: '查询明确歌手、歌曲或专辑的事实与背景；用户质疑既有音乐事实时设置 refresh=true 重新核实。没有明确实体参数时只分析本轮已解析歌曲。只能使用 Tool 返回的事实和内容，不得凭模型记忆补充歌名、专辑、年份、歌词或创作故事',
+@@ -13,6 +13,12 @@ export function createGetTrackInsightTool(context, songUnderstandingAgent, music
+       }
+       if (!context?.targetTrack) return { available: false, reason: '没有解析到目标歌曲', resolution: context?.trackResolution ?? null }
+       if (!songUnderstandingAgent) return { available: false, reason: '歌曲理解能力尚未配置', resolution: context?.trackResolution ?? null }
++      if (readSongEvidence) {
++        if (!songUnderstandingAgent.readEvidence) return { available: false, reason: '没有可直接读取的歌曲证据', track: context.targetTrack }
++        const evidence = await songUnderstandingAgent.readEvidence(context.targetTrack)
++        if (![evidence.soundEvidence, evidence.licensedLyricsInsight, evidence.creditsEvidence, evidence.receptionEvidence].some(Boolean)) return { available: false, reason: '没有可用的歌曲分析证据', track: context.targetTrack }
++        return { available: true, track: context.targetTrack, evidence, resolution: context.trackResolution }
++      }
+       return { available: true, track: context.targetTrack, insight: await songUnderstandingAgent.analyze(context.targetTrack), resolution: context.trackResolution }
+     },
+   }
+diff --git a/apps/api/src/mori-agent/context/context-builder.mjs b/apps/api/src/mori-agent/context/context-builder.mjs
+index 282ed7b..dcb10fa 100644
+--- a/apps/api/src/mori-agent/context/context-builder.mjs
++++ b/apps/api/src/mori-agent/context/context-builder.mjs
+@@ -1,16 +1,16 @@
+ import { DEFAULT_CONTEXT_BUDGET, clipContextText, fitHistoryToBudget, measureContext } from './context-budget.mjs'
+ 
+ /** Build layered system context while keeping the actual conversation as role messages. */
+-export function buildMoriContext({ persona, state, relevantMemory, budget = DEFAULT_CONTEXT_BUDGET }) {
++export function buildMoriContext({ persona, state, relevantMemory, budget = DEFAULT_CONTEXT_BUDGET, knowledgeAvailability }) {
+   const historicalFacts = state.conversationHistory.slice(-12).map((message, index) => {
+     const fact = formatMessageMusicContext(message)
+     return fact ? `历史第 ${index + 1} 条（${message.role}）：${fact}` : ''
+   }).filter(Boolean).join('\n')
+   const system = [
+     clipContextText(persona.trim(), budget.personaChars),
+-    clipContextText(`${buildRuntimeContext(state)}\n【历史音乐事实】\n${historicalFacts}`, budget.runtimeChars),
++    clipContextText(`${buildRuntimeContext(state, knowledgeAvailability)}\n【历史音乐事实】\n${historicalFacts}`, budget.runtimeChars),
+     clipContextText(buildMemoryContext(relevantMemory), budget.memoryChars),
+-    clipContextText('历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。推荐原因只能使用动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。', budget.instructionsChars),
++    clipContextText('历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。最新播放状态优先于历史观察；历史超时不是当前失败。不得从当前歌曲推断谁操作了播放器。历史 assistant 文本不是事实或用户偏好证据。推荐原因只能使用同一歌曲动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。', budget.instructionsChars),
+   ].filter(Boolean).join('\n\n')
+ 
+   const retractedStatements = new Set((state.conversationState?.retractedFacts ?? []).map((item) => item.statement))
+@@ -31,26 +31,39 @@ export function buildMoriContext({ persona, state, relevantMemory, budget = DEFA
+   }
+ }
+ 
+-function buildRuntimeContext(state) {
++function buildRuntimeContext(state, knowledgeAvailability) {
+   const lines = ['【当前运行环境】', `当前时间：${new Date().toISOString()}`, `时区：${state.worldState.timeZone}`]
+   lines.push(`播放状态：${state.playbackState.status}`)
+   lines.push(`当前歌曲：${describeTrack(state.playbackState.currentTrack)}`)
+   lines.push(`上一首：${describeTrack(state.playbackState.previousTrack)}`)
+   lines.push(`播放能力：${state.playbackState.availability ?? 'ready'}`)
++  lines.push('播放动作归属：未确认；当前歌曲与历史选择匹配不能证明谁实际启动了播放。')
++  const scope = state.conversationState?.activeMusicRequest
++  if (scope) lines.push(`上次选歌范围（仅供用户要求继续选歌时继承，不是授权）：${clip(JSON.stringify(scope), 360)}`)
+   if (state.conversationFocus) lines.push(`最近讨论的歌曲：${describeTrack(state.conversationFocus)}`)
+   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
+-  const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction
++  const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction ?? state.conversationState?.lastMusicSelection
++  const selections = [state.conversationState?.lastMusicSelection, ...state.conversationHistory.map((message) => message.musicAction)].filter((action) => action?.type === 'music_request' && action.selectedTrack)
++  const selection = selections.findLast((action) => action.selectedTrack.uri && action.selectedTrack.uri === state.playbackState.currentTrack?.uri)
++  if (selection && selection.actionId !== lastAction?.actionId) {
++    lines.push(`当前歌曲最近匹配的选歌记录：${describeTrack(selection.selectedTrack)}；请求=${clip(selection.query, 120)}；历史结果=${selection.outcome}；实际选择依据=${clip(selection.recommendationEvidence?.reasons.join('；') ?? '无记录', 240)}。此记录不证明最新播放由谁发起。`)
++  }
++  if (knowledgeAvailability?.available === false) lines.push('外部音乐知识检索当前不可用；不虚构作品或背景，当前歌曲证据仍按实际可用层使用。')
+   if (lastAction) {
+     lines.push(`最近音乐动作：Action ${lastAction.actionId}；策略=${lastAction.policyStatus ?? 'unknown'}；生命周期=${lastAction.lifecycle ?? 'unknown'}；业务结果=${lastAction.outcome}；动作=${lastAction.intent ?? lastAction.command ?? lastAction.type}；选中=${describeTrack(lastAction.selectedTrack)}${lastAction.errorCode ? `；错误码=${lastAction.errorCode}` : ''}`)
+-    if (lastAction.userVisibleReason) lines.push(`该动作用户看到的结果：${clip(lastAction.userVisibleReason, 240)}`)
++    if (lastAction.query !== undefined) lines.push(`该动作搜索/选歌条件：${clip(lastAction.query, 160)}`)
++    if (lastAction.selectedTrack?.uri && lastAction.selectedTrack.uri === state.playbackState.currentTrack?.uri) {
++      lines.push(`最新观察与该动作选中歌曲相同；当前状态=${state.playbackState.status}。${lastAction.outcome === 'TIMEOUT' ? '此前仅未及时确认，不证明当前播放失败，也不证明由谁启动。' : ''}`)
++    }
++    if (!lastAction.recommendationEvidence) lines.push('该动作无记录的选歌排序依据，不得补造用户喜欢、歌曲特征或推荐动机。')
+     if (lastAction.observedPlayback) lines.push(`动作后的真实播放观察：${lastAction.observedPlayback.isPlaying ? 'playing' : 'paused'}；歌曲=${describeTrack(lastAction.observedPlayback.track)}；可用性=${lastAction.observedPlayback.availability ?? 'unknown'}；观察时间=${new Date(lastAction.observedPlayback.observedAt).toISOString()}`)
+     if (lastAction.recommendationEvidence) {
+       const e = lastAction.recommendationEvidence
+-      lines.push(`推荐实际依据：${e.reasons.join('；')}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；')}`)
++      lines.push(`推荐实际依据：${clip(e.reasons.join('；'), 350)}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${clip(e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；'), 240)}`)
+     }
+   }
+   const lastActionResult = state.conversationState?.lastActionResult
+-  if (lastActionResult) lines.push(`最近动作结果：Action ${lastActionResult.actionId ?? '未创建'}；Tool=${lastActionResult.tool}；状态=${lastActionResult.status}；业务结果=${lastActionResult.outcome ?? '—'}${lastActionResult.errorCode ? `；错误码=${lastActionResult.errorCode}` : ''}；用户看到=${clip(lastActionResult.userVisibleReason, 220)}；时间=${new Date(lastActionResult.observedAt).toISOString()}`)
++  if (lastActionResult && lastActionResult.actionId !== lastAction?.actionId) lines.push(`最近动作结果：Action ${lastActionResult.actionId ?? '未创建'}；Tool=${lastActionResult.tool}；状态=${lastActionResult.status}；业务结果=${lastActionResult.outcome ?? '—'}${lastActionResult.errorCode ? `；错误码=${lastActionResult.errorCode}` : ''}；用户看到=${clip(lastActionResult.userVisibleReason, 220)}；时间=${new Date(lastActionResult.observedAt).toISOString()}`)
+   for (const f of (state.conversationState?.musicFeedback ?? []).slice(-5)) lines.push(`用户歌曲反馈：${describeTrack(f.track)}；${f.stance}；${f.scope}`)
+   for (const item of (state.conversationState?.retractedFacts ?? []).slice(-3)) lines.push(`已撤回音乐陈述：${clip(item.statement, 180)}；原因=${item.reason}；不得再次作为事实引用`)
+   return lines.join('\n')
+diff --git a/apps/api/src/mori-agent/evaluation/conversation-cases.mjs b/apps/api/src/mori-agent/evaluation/conversation-cases.mjs
+index ab4d2fc..d22acfd 100644
+--- a/apps/api/src/mori-agent/evaluation/conversation-cases.mjs
++++ b/apps/api/src/mori-agent/evaluation/conversation-cases.mjs
+@@ -15,6 +15,9 @@ const defineCase = (value) => ({ severity: 'P0', expectedAction: null, expectedA
+ // 主链产品评测集：来自真实 bad case 和已确认的架构边界，不是 Prompt 示例集。
+ // 评测器会同时检查语义承接、事实边界和客户端动作契约。
+ export const UNIFIED_CONVERSATION_CASES = [
++  defineCase({ id: 'continue-artist-selection-after-question', category: 'music_request', source: 'log_2026-12-02', description: 'A new selection request inherits the previous artist scope, not the old title.', input: { ...playing(), userMessage: '换一首', conversationState: { activeMusicRequest: { intent: 'RECOMMEND', query: '徐佳莹', conditions: { target: { artist: '徐佳莹' } } } }, conversationHistory: [{ role: 'user', content: '我想听徐佳莹的歌' }, { role: 'assistant', content: '给你选了《言不由衷》。' }, { role: 'user', content: '为什么选这首？' }, { role: 'assistant', content: '因为你指定了这位歌手。' }] }, expectedAction: { type: 'music_request', intent: 'RECOMMEND', excludeCurrentUri: 'spotify:track:current', targetArtist: '徐佳莹' }, responseMode: 'planned' }),
++  defineCase({ id: 'artist-selection-not-a-single-track', category: 'music_request', source: 'log_2026-12-02', description: 'An artist-only request delegates the choice, while preserving the catalog constraint.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '我想听徐佳莹的歌' }, expectedAction: { type: 'music_request', intent: 'RECOMMEND', targetArtist: '徐佳莹' }, responseMode: 'planned' }),
++  defineCase({ id: 'late-playback-why-selected', category: 'music_context', source: 'log_2026-12-02', description: 'A historic timeout is not a current playback failure, and the selection explanation must not invent a preference.', input: { ...playing(), userMessage: '为啥是这首歌', conversationState: { lastMusicSelection: { actionId: 'late-eval', type: 'music_request', intent: 'SEARCH', query: '徐佳莹', outcome: 'TIMEOUT', selectedTrack: playing().currentTrack, recommendationEvidence: { method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 3, reasons: ['从用户曲库检索', '按歌手条件匹配排序'], missingFeatures: [], matchedFeatures: [] } } }, conversationHistory: [{ role: 'user', content: '我想听徐佳莹的歌' }, { role: 'assistant', content: '播放器还没有确认开始播放。' }] }, expectedAny: ['曲库', '歌手', '徐佳莹'], forbidden: ['你点播', '你操作', '标记为', '你之前说过', '没能成功调用播放'] }),
+   defineCase({ id: 'decision-chat', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'Ordinary greeting stays a direct response.', input: { ...noTrack, userMessage: '晚上好呀' }, expectedDecisionType: 'CHAT', expectedAny: ['晚上', '好'] }),
+   defineCase({ id: 'decision-search', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'Named artist and track produce exact search.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '播放徐佳莹的《言不由衷》' }, expectedDecisionType: 'SEARCH', expectedAction: { type: 'music_request', intent: 'SEARCH', queryIncludes: ['言不由衷'] }, responseMode: 'planned' }),
+   defineCase({ id: 'decision-recommend', category: 'decision_stability', source: 'log_2026-12-01', description: 'An open what-to-listen question produces recommendation.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '这种事也很难说了，，，，今天听什么好呢', conversationHistory: [{ role: 'user', content: '最近发生的事有点难说' }, { role: 'assistant', content: '嗯，不急着下结论。' }] }, expectedDecisionType: 'RECOMMEND', expectedAction: { type: 'music_request', intent: 'RECOMMEND' }, responseMode: 'planned' }),
+diff --git a/apps/api/src/mori-agent/evaluation/conversation-evaluator.mjs b/apps/api/src/mori-agent/evaluation/conversation-evaluator.mjs
+index f298baa..018e288 100644
+--- a/apps/api/src/mori-agent/evaluation/conversation-evaluator.mjs
++++ b/apps/api/src/mori-agent/evaluation/conversation-evaluator.mjs
+@@ -28,5 +28,6 @@ function evaluateAction(expected, actual, issues) {
+   if (!actual) { issues.push(`missing expected action: ${expected.type}`); return }
+   for (const key of ['type', 'intent', 'command']) if (expected[key] !== undefined && actual[key] !== expected[key]) issues.push(`action ${key}: expected ${expected[key]}, got ${actual[key] ?? 'null'}`)
+   for (const phrase of expected.queryIncludes ?? []) if (!String(actual.query ?? '').includes(phrase)) issues.push(`action query is missing: ${phrase}`)
++  if (expected.targetArtist && (actual.conditions?.target?.artist ?? actual.target?.artist) !== expected.targetArtist) issues.push(`action artist scope is missing: ${expected.targetArtist}`)
+   if (expected.excludeCurrentUri && !(actual.excludeUris ?? []).includes(expected.excludeCurrentUri)) issues.push(`action exclusion is missing: ${expected.excludeCurrentUri}`)
+ }
+diff --git a/apps/api/src/mori-agent/expression/prompts.mjs b/apps/api/src/mori-agent/expression/prompts.mjs
+index f38c4b8..717e7b4 100644
+--- a/apps/api/src/mori-agent/expression/prompts.mjs
++++ b/apps/api/src/mori-agent/expression/prompts.mjs
+@@ -3,7 +3,7 @@
+  * Conversation Understanding 负责结构化语义理解；
+  * Agent Decision 负责动作选择，以及无需 Tool 时的直接回复。
+  */
+-export const MORI_AGENT_PROMPT_VERSION = 'mori-agent-v1.3'
++export const MORI_AGENT_PROMPT_VERSION = 'mori-agent-v1.4'
+ 
+ export function decisionSystemPrompt(tools) {
+   return `你是 Mori Conversation Agent，一个克制、温和、自然的音乐陪伴助手。
+@@ -75,3 +75,9 @@ export const FINAL_RESPONSE_PROMPT = `你是 Mori Conversation Agent。请基于
+ Context 中 confirmed Memory 可以自然承接，但不要逐条展示内部字段；candidate 只能以不确定方式表达，Taste Profile 只能说成有证据的偏好倾向，Association 不能单独作为事实。不得把 Mori 的历史回复误说成用户偏好。
+ search_memory 结果只是调用方提供的历史片段，不代表完整记忆库；search_music/recommend_music 返回 status=PENDING、tracks=[] 时只表示请求已提交，不能声称已有候选、已经找到或即将播放。只有 RESULTS_READY 且 tracks 非空才能描述具体候选。source=mock 时自然说明暂时无法完成实时搜索，不展示 Mock 条目。
+ get_track_insight 的 missingLayers 表示证据缺失：只能使用 available=true 的层；不得用声音层推断歌词含义，不得把听众标签说成客观事实。若资料不完整，先回答已有证据，再自然说明目前不知道的部分。不得声称创建了 Moment、记忆或未经 Tool Result 支持的外部状态。只返回给定 JSON Schema。`
++
++// Unified 正式主链使用此规则；上面的结构化 Prompt 仅供显式旧 Runtime。
++export const UNIFIED_TOOL_PROMPT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。动作证据由服务端绑定本轮用户原文，不需要复制引句；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。换歌且沿用上次选歌范围时，recommend_music 设置 continueSelection=true；不必重填旧条件。明确改变范围时设置 continueSelection=false 并使用新条件。换歌时 excludeCurrentTrack=true。推荐指定歌手或专辑时必须把目录条件放入 conditions.target，query 只是描述。只有明确的目录实体搜索使用 search_music；仅指定歌手范围而委托选歌使用 recommend_music。历史范围不是授权。record_music_feedback 的 authorizationQuote 仍须引用用户原文。当前播放、讨论歌曲及选择依据已在 Context，不调用读取工具重复获取。缺少音乐知识时先调用 get_track_insight，不凭印象列作品；不可用时承认不足。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。只要回复是在询问用户是否要听某类音乐，就必须使用不执行播放的 propose_music，不能只在普通文本里提出可被下一轮接受的音乐建议；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。用户只给出很短的感受时简短承接，不猜测多个原因，不把回复扩写成心理分析。'
++
++// Only used for read-only observations; the model cannot issue an action in this phase.
++export const UNIFIED_READ_RESPONSE_PROMPT = `只根据当前用户问题和刚取得的 Tool Result 回答。读取没有改变播放器；不得承诺或声称播放/换歌。没有资料的层不补全。soundEvidence 仅支持声音；licensedLyricsInsight 仅支持授权主题摘要；creditsEvidence 中表演者不是词曲作者；receptionEvidence 仅代表听众标签或社区描述。不可把历史 Mori 文本说成用户记忆，不凭歌名猜歌词、风格、动机或发行事实。回答自然简短，缺失事实坦诚说明。`
+diff --git a/apps/api/src/mori-agent/expression/response-quality.mjs b/apps/api/src/mori-agent/expression/response-quality.mjs
+index 69e7386..a83fa38 100644
+--- a/apps/api/src/mori-agent/expression/response-quality.mjs
++++ b/apps/api/src/mori-agent/expression/response-quality.mjs
+@@ -71,25 +71,13 @@ export function safeMusicFactFallback(issue, state, providerAvailability = null)
+ }
+ 
+ export function safeMusicFactResponse(response, issue, state, providerAvailability = null) {
+-  if (issue?.type !== 'UNVERIFIED_MUSIC_ENTITY' && issue?.type !== 'UNVERIFIED_RELEASE_CLAIM' && issue?.type !== 'UNVERIFIED_PERFORMER_RELATION') {
+-    return safeMusicFactFallback(issue, state, providerAvailability)
+-  }
+-  const titles = new Set((issue.titles ?? []).map(normalizeTitle))
+-  const sentences = String(response ?? '').match(/[^。！？!?\n]+[。！？!?\n]?/gu) ?? []
+-  const retained = sentences.filter((sentence) => {
+-    if (issue.type === 'UNVERIFIED_MUSIC_ENTITY' && extractWorkTitles(sentence).some((title) => titles.has(normalizeTitle(title)))) return false
+-    if (issue.type === 'UNVERIFIED_RELEASE_CLAIM' && hasMusicReleaseClaim(sentence)) return false
+-    if (issue.type === 'UNVERIFIED_PERFORMER_RELATION' && /(?:演唱(?:了|过)?|演绎(?:了|过)?|唱了|唱过)/u.test(sentence) && hasUnverifiedPerformerClaim(sentence, state)) return false
+-    return true
+-  }).join('').trim()
+-  if (retained && !musicFactIssue(retained, state)) return retained
++  // A sentence without a title may still refer to the unverified entity or claim playback.
++  // Do not expose dependent fragments as if the original reply were verified.
+   return safeMusicFactFallback(issue, state, providerAvailability)
+ }
+ 
+-export function safeMusicCorrectionResponse(previousAssistant = '') {
+-  const titles = [...new Set(extractWorkTitles(previousAssistant))]
+-  if (titles.length > 1) return `你说得对，我刚才列的歌没有核实。你指的是《${titles[0]}》还是《${titles[1]}》？`
+-  return '你说得对，我刚才列歌前没有核实，不该继续凭印象举例。'
++export function safeMusicCorrectionResponse() {
++  return '你说得对，我刚才没有核实那些音乐信息，不该继续凭印象补充。'
+ }
+ 
+ export function safePlaybackFallback(issue) {
+diff --git a/apps/api/src/mori-agent/perception/conversation-state.mjs b/apps/api/src/mori-agent/perception/conversation-state.mjs
+index 0200a01..c86f35b 100644
+--- a/apps/api/src/mori-agent/perception/conversation-state.mjs
++++ b/apps/api/src/mori-agent/perception/conversation-state.mjs
+@@ -1,4 +1,4 @@
+-import { normalizeConditions, normalizeFeedback } from '../shared/music-request.mjs'
++import { normalizeConditions, normalizeFeedback, normalizeTarget } from '../shared/music-request.mjs'
+ export const EMPTY_CONVERSATION_STATE = Object.freeze({
+   activeTopic: null,
+   entities: [],
+@@ -23,6 +23,7 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
+     lastAssistantMessage: optionalText(value.lastAssistantMessage, 500) ?? fallback.lastAssistantMessage,
+     unresolvedContext: value.unresolvedContext === null ? null : optionalText(value.unresolvedContext, 240) ?? fallback.unresolvedContext,
+     lastActionResult: normalizeLastActionResult(value.lastActionResult, fallback.lastActionResult ?? null),
++    activeMusicRequest: normalizeActiveMusicRequest(value.activeMusicRequest ?? fallback.activeMusicRequest),
+     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
+     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
+     ...(Array.isArray(value.retractedFacts ?? fallback.retractedFacts) ? { retractedFacts: normalizeRetractedFacts(value.retractedFacts ?? fallback.retractedFacts) } : {}),
+@@ -105,3 +106,13 @@ function normalizeFacts(value, fallback) {
+ function optionalText(value, maxLength) {
+   return typeof value === 'string' && value.trim() ? value.trim().slice(0, maxLength) : null
+ }
++
++// A selection scope is continuity context, never permission to execute a later action.
++function normalizeActiveMusicRequest(value) {
++  if (!value || !['SEARCH', 'RECOMMEND'].includes(value.intent) || typeof value.query !== 'string') return null
++  try {
++    const target = normalizeTarget(value.target)
++    const conditions = normalizeConditions(value.conditions)
++    return { intent: value.intent, query: value.query.slice(0, 500), ...(target ? { target } : {}), ...(conditions ? { conditions } : {}) }
++  } catch { return null }
++}
+diff --git a/apps/api/src/mori-agent/perception/song-understanding/providers.mjs b/apps/api/src/mori-agent/perception/song-understanding/providers.mjs
+index 7b97d22..357921f 100644
+--- a/apps/api/src/mori-agent/perception/song-understanding/providers.mjs
++++ b/apps/api/src/mori-agent/perception/song-understanding/providers.mjs
+@@ -136,14 +136,14 @@ function createLyricsProvider(env, fetchImpl) {
+   const endpoint = env.MORI_LYRICS_INSIGHT_ENDPOINT?.trim()
+   if (!endpoint) return null
+   return {
+-    async get(track) {
++    async get(track, { timeoutMs = 12_000 } = {}) {
+       // 这里只接收已经授权的“歌词洞察”服务。完整歌词不进入 Mori API、日志或缓存，
+       // 避免 Song Agent 在长期数据中复制受版权保护的歌词正文。
+       const response = await fetchImpl(endpoint, {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json', ...(env.MORI_LYRICS_INSIGHT_API_KEY ? { Authorization: `Bearer ${env.MORI_LYRICS_INSIGHT_API_KEY}` } : {}) },
+         body: JSON.stringify({ isrc: track.isrc, title: track.title, artist: track.artist }),
+-        signal: AbortSignal.timeout(12_000),
++        signal: AbortSignal.timeout(timeoutMs),
+       })
+       if (!response.ok) throw new Error(`Lyrics Insight 请求失败（${response.status}）`)
+       const data = await response.json()
+@@ -155,14 +155,14 @@ function createLyricsProvider(env, fetchImpl) {
+ function createMusicBrainzProvider(env, fetchImpl) {
+   if (env.MORI_MUSICBRAINZ_ENABLED?.trim().toLowerCase() !== 'true') return null
+   return {
+-    async get(track) {
++    async get(track, { timeoutMs = 12_000 } = {}) {
+       if (!track.isrc) return null
+       // ISRC 先定位 Recording，再保留其 Work 关系。V0.1 不把表演艺人误写为作词/作曲，
+       // Contributor 需要后续继续查询 Work relationships 后才能进入 creation layer。
+       const url = `https://musicbrainz.org/ws/2/isrc/${encodeURIComponent(track.isrc)}?inc=recordings+artist-credits+work-rels&fmt=json`
+       const response = await fetchImpl(url, {
+         headers: { 'User-Agent': env.MORI_MUSICBRAINZ_USER_AGENT?.trim() || 'Mori/0.1 (local-development)' },
+-        signal: AbortSignal.timeout(12_000),
++        signal: AbortSignal.timeout(timeoutMs),
+       })
+       if (!response.ok) throw new Error(`MusicBrainz 请求失败（${response.status}）`)
+       const data = await response.json()
+@@ -184,10 +184,10 @@ function createLastFmProvider(env, fetchImpl) {
+   const apiKey = env.LASTFM_API_KEY?.trim()
+   if (!apiKey) return null
+   return {
+-    async get(track) {
++    async get(track, { timeoutMs = 12_000 } = {}) {
+       const params = new URLSearchParams({ method: 'track.getInfo', api_key: apiKey, artist: track.artist, track: track.title, autocorrect: '1', format: 'json' })
+       const url = `https://ws.audioscrobbler.com/2.0/?${params}`
+-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(12_000) })
++      const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
+       if (!response.ok) throw new Error(`Last.fm 请求失败（${response.status}）`)
+       const data = await response.json()
+       if (!data.track) return null
+diff --git a/apps/api/src/mori-agent/perception/song-understanding/song-understanding-agent.mjs b/apps/api/src/mori-agent/perception/song-understanding/song-understanding-agent.mjs
+index 87e9082..4145a18 100644
+--- a/apps/api/src/mori-agent/perception/song-understanding/song-understanding-agent.mjs
++++ b/apps/api/src/mori-agent/perception/song-understanding/song-understanding-agent.mjs
+@@ -4,6 +4,10 @@ import { createTrackInsightRepository } from './insight-repository.mjs'
+ 
+ export function createSongUnderstandingAgent({ llm, resolveFeatures, providers = {}, repository = createTrackInsightRepository(), logInfo = () => {}, logError = () => {} }) {
+   return {
++    async readEvidence(track) {
++      const normalized = normalizeTrack(track)
++      return { track: normalized, ...await collectEvidence(normalized, resolveFeatures, providers, logError, 3_000) }
++    },
+     async analyze(track) {
+       const normalized = normalizeTrack(track)
+       // ISRC 标识具体 Recording，优先级高于 Spotify URI；同一录音在不同 Spotify
+@@ -30,11 +34,11 @@ export function createSongUnderstandingAgent({ llm, resolveFeatures, providers =
+   }
+ }
+ 
+-async function collectEvidence(track, resolveFeatures, providers, logError) {
++async function collectEvidence(track, resolveFeatures, providers, logError, timeoutMs = 12_000) {
+   const soundEvidence = track.isrc ? resolveFeatures?.(track.isrc) ?? null : null
+   const safeGet = async (name, provider) => {
+     if (!provider) return null
+-    try { return await provider.get(track) }
++    try { return await provider.get(track, { timeoutMs }) }
+     catch (error) { logError('song_understanding', 'provider_failed', error, { provider: name, title: track.title }); return null }
+   }
+   // 各 Provider 彼此独立并行；单源超时只影响对应层，避免歌词服务拖垮整次对话。
+diff --git a/apps/api/src/mori-agent/perception/state.mjs b/apps/api/src/mori-agent/perception/state.mjs
+index 4f0b54d..9b39a82 100644
+--- a/apps/api/src/mori-agent/perception/state.mjs
++++ b/apps/api/src/mori-agent/perception/state.mjs
+@@ -15,6 +15,8 @@ export function createAgentState(input) {
+   const conversationHistory = Array.isArray(input.conversationHistory) ? input.conversationHistory.map(conversationItem) : []
+   const conversationFocus = optionalTrack(input.conversationFocus)
+   const conversationState = normalizeConversationState(input.conversationState, EMPTY_CONVERSATION_STATE)
++  const lastMusicSelection = normalizeMusicAction(input.conversationState?.lastMusicSelection)
++  if (lastMusicSelection?.type === 'music_request' && lastMusicSelection.selectedTrack) conversationState.lastMusicSelection = lastMusicSelection
+   const fakeMemory = Array.isArray(input.fakeMemory) ? input.fakeMemory.map(memoryItem) : []
+   const timeZone = typeof input.timeZone === 'string' && input.timeZone.trim() ? input.timeZone.trim() : 'UTC'
+   const playbackState = normalizePlaybackState(input.playbackState, currentTrack)
+diff --git a/apps/api/src/mori-agent/runtime/action-policy.mjs b/apps/api/src/mori-agent/runtime/action-policy.mjs
+index 5872992..45c0d39 100644
+--- a/apps/api/src/mori-agent/runtime/action-policy.mjs
++++ b/apps/api/src/mori-agent/runtime/action-policy.mjs
+@@ -1,13 +1,37 @@
+ import { normalizeTarget, normalizeConditions, recommendationSignals } from '../shared/music-request.mjs'
+ /**
+  * Unified 的动作策略只校验执行边界。Tool Call 的语义正确性由 Unified Agent 和
+- * 真实模型评测负责；原文引句是可追溯证据，不等于独立的语义授权证明。
++ * 真实模型评测负责；当前原文由服务端绑定；兼容旧调用的显式引句仍校验，不等于独立的语义授权证明。
+  */
+ const MUSIC_TOOLS = new Set(['search_music', 'recommend_music', 'playback_control'])
+ const COMMANDS = new Set(['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'])
+ 
+ export function isMusicSideEffectTool(name) { return MUSIC_TOOLS.has(name) }
+ 
++/** A narrow safety veto, not a second intent classifier: explicit prohibitions cannot
++ * authorize the very action they forbid. Mixed/ambiguous turns are left to the Agent.
++ * Do not treat dislike ('不喜欢') or negation of an unrelated operation as a veto.
++ */
++export function explicitlyForbidsMusicAction(message, toolName, command = null) {
++  const normalized = String(message ?? '').normalize('NFKC').replaceAll(/\s+/gu, '')
++  const segments = normalized.split(/[，,。;；!！?？]|但是|不过|而是|改成|然后/u).filter(Boolean)
++  const negation = '(?:不要|别|不许|禁止|不准|千万别|先别|无需|不用|停止|取消)'
++  const musicOperation = '(?:暂停|停歌|停播|关音乐|继续播放|恢复播放|播放|放歌|播歌|选歌|推荐|下一首|上一首|切歌|切回|换歌|换一首|跳过|找歌|搜歌)'
++  const prohibited = segments.findIndex((part) => new RegExp(`${negation}(?:再|给我|帮我|现在|先|继续|随便){0,3}${musicOperation}`, 'u').test(part))
++  if (prohibited < 0) return false
++  // A later affirmative request can supersede an earlier prohibition. It still
++  // needs the normal Agent decision and runtime policy; this only removes a veto.
++  const positive = (part) => {
++    if (new RegExp(`${negation}(?:再|给我|帮我|现在|先|继续|随便){0,3}${musicOperation}`, 'u').test(part)) return false
++    if (toolName === 'playback_control') {
++      const verbs = { PAUSE: /暂停|停歌|停播/u, RESUME: /继续播放|恢复播放/u, NEXT: /下一首|切歌|换歌|换一首|跳过/u, PREVIOUS: /上一首|切回/u }
++      return (verbs[command] ?? /a^/u).test(part)
++    }
++    return /(?:放|播|听|选|推荐|换|切|找|搜)(?:一首|首歌|歌|音乐)|下一首/u.test(part)
++  }
++  return !segments.slice(prohibited + 1).some(positive)
++}
++
+ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'library', enabled = true } = {}) {
+   const reject = (reason, code = 'INVALID_ACTION') => ({ status: 'REJECTED', code, reason })
+   if (!enabled || !isMusicSideEffectTool(call?.name)) return reject('该音乐 Tool 未开放', 'TOOL_DISABLED')
+@@ -15,16 +39,21 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
+   if (!args || typeof args !== 'object' || Array.isArray(args)) return reject('动作参数必须是 JSON 对象')
+   const allowedKeys = call.name === 'playback_control'
+     ? ['command', 'authorizationQuote']
+-    : ['query', 'authorizationQuote', 'excludeCurrentTrack', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions'] : ['target'])]
++    : ['query', 'authorizationQuote', 'excludeCurrentTrack', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions', 'continueSelection'] : ['target'])]
+   if (Object.keys(args).some((key) => !allowedKeys.includes(key))) return reject('动作参数包含未声明字段')
+-  const quote = typeof args.authorizationQuote === 'string' ? args.authorizationQuote.trim() : ''
++  const quote = args.authorizationQuote === undefined ? state.userMessage?.trim() : typeof args.authorizationQuote === 'string' ? args.authorizationQuote.trim() : ''
+   if (!quote || typeof state.userMessage !== 'string' || !state.userMessage.includes(quote)) {
+     return reject('动作授权引句必须是本轮用户原文的连续片段', 'INVALID_EVIDENCE')
+   }
+   if (call.name !== 'playback_control' && (typeof args.query !== 'string' || typeof args.excludeCurrentTrack !== 'boolean')) return reject('音乐请求参数结构无效')
+   if (call.name === 'search_music' && !args.query.trim()) return reject('搜索目标不能为空', 'MISSING_QUERY')
++  if (explicitlyForbidsMusicAction(state.userMessage, call.name, args.command)) {
++    return reject('用户明确禁止本轮音乐操作', 'ACTION_NEGATED')
++  }
+   const source = args.authorizationSource ?? 'CURRENT_TURN'
+   if (!['CURRENT_TURN', 'ACCEPTED_PROPOSAL'].includes(source)) return reject('授权来源无效')
++  if (args.continueSelection !== undefined && typeof args.continueSelection !== 'boolean') return reject('延续选歌范围参数无效')
++  if (args.continueSelection && source !== 'CURRENT_TURN') return reject('延续选歌范围与待确认提议不能同时使用')
+   let query = typeof args.query === 'string' ? args.query.trim() : ''
+   if (source === 'ACCEPTED_PROPOSAL') {
+     const proposal = state.conversationState?.pendingProposal
+@@ -50,12 +79,23 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
+   try {
+     target = call.name === 'search_music' ? normalizeTarget(args.target) : null
+     conditions = call.name === 'recommend_music' ? normalizeConditions(source === 'ACCEPTED_PROPOSAL' ? state.conversationState.pendingProposal.conditions : args.conditions) : null
++    if (call.name === 'recommend_music' && args.continueSelection) {
++      const previous = state.conversationState?.activeMusicRequest
++      if (previous && (previous.target || previous.conditions || previous.intent === 'RECOMMEND')) {
++        const previousTarget = previous.conditions?.target ?? previous.target
++        // A single recording/title is not a reusable selection range. Keep broader catalog and
++        // measured-feature constraints only. This never reuses a historical authorization.
++        const inheritedTarget = normalizeTarget({ artist: previousTarget?.artist, album: previousTarget?.album })
++        conditions = normalizeConditions({ target: inheritedTarget, features: previous.conditions?.features })
++        query = inheritedTarget ? [inheritedTarget.artist, inheritedTarget.album].filter(Boolean).join(' ') : previous.intent === 'RECOMMEND' && !previousTarget?.title ? previous.query : ''
++      }
++    }
+   } catch (error) { return reject(error.message) }
+   const signals = call.name === 'recommend_music' ? recommendationSignals(state) : { excluded: [], preferred: [] }
+   const uri = playback?.currentTrack?.uri ?? state.currentTrack?.uri
+   return {
+     status: 'AUTHORIZED', source, evidence: quote,
+-    parameters: { query, excludeUris: [...new Set([...(args.excludeCurrentTrack && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
++    parameters: { query, excludeUris: [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
+   }
+ }
+ 
+@@ -63,6 +103,7 @@ export function rejectedMusicActionResponse(code) {
+   if (code === 'PLAYBACK_UNAVAILABLE') return '这次不能播放，先确认一下 Spotify 的连接状态吧。'
+   if (code === 'NO_CURRENT_TRACK') return '现在没有正在使用的歌曲，暂时不能控制播放。'
+   if (code === 'PROPOSAL_EXPIRED') return '刚才的选歌建议已经失效了。你现在想听什么？'
++  if (code === 'ACTION_NEGATED') return '好的，不会执行你刚才禁止的音乐操作。'
+   if (code === 'MISSING_QUERY') return '你想找哪首歌或哪位歌手？'
+   return '这次没有发出音乐操作。你可以告诉我现在想怎么听。'
+ }
+diff --git a/apps/api/src/mori-agent/runtime/runtime-support.mjs b/apps/api/src/mori-agent/runtime/runtime-support.mjs
+index 4972f89..8245f07 100644
+--- a/apps/api/src/mori-agent/runtime/runtime-support.mjs
++++ b/apps/api/src/mori-agent/runtime/runtime-support.mjs
+@@ -29,7 +29,7 @@ export function createRuntimeTools(state, options, musicSearchMode, context = nu
+     createGetMusicContextTool(context),
+     createPlaybackControlTool(),
+   ]
+-  if (options.songUnderstandingAgent || options.musicKnowledgeLookup) tools.push(createGetTrackInsightTool(context, options.songUnderstandingAgent, options.musicKnowledgeLookup))
++  if (options.songUnderstandingAgent || options.musicKnowledgeLookup) tools.push(createGetTrackInsightTool(context, options.songUnderstandingAgent, options.musicKnowledgeLookup, { readSongEvidence: options.readSongEvidence === true }))
+   // 正式音乐 Tool 只返回待 Extension 执行的请求。OAuth 与完整曲库不进入 Agent API。
+   if (musicSearchMode === 'library') {
+     tools.push(createSearchMusicTool('delegate'))
+@@ -146,11 +146,12 @@ export function clientAction(toolResult, toolName) {
+ 
+ export function safeToolResponse(toolResult, modelResponse) {
+   const knowledge = toolResult?.knowledge
++  if (toolResult?.available === false && toolResult.reason) return '这部分音乐资料暂时没有可靠依据，我先不乱说。'
+   // 非成功知识结果的事实强度由代码决定。模型仍可自然承认错误或承接用户，但不能把
+   // “当前来源未找到/不可用”改写成“确定不存在”或继续补造资料。
+-  if (knowledge && knowledge.outcome !== 'found') {
++  if (knowledge && (knowledge.outcome !== 'found' || knowledge.requestedFact?.supported === false)) {
+     const constraint = knowledge.responseConstraint?.trim()
+-    return constraint || modelResponse
++    return constraint || '这部分音乐资料暂时没有可靠依据，我先不乱说。'
+   }
+   // 音乐请求的真实结果要等 Extension 执行后才能确定；服务端不能提前声称找到或播放。
+   if (toolResult?.status === 'PENDING' && ['search_music', 'recommend_music'].includes(toolResult?.operation)) {
+diff --git a/apps/api/src/mori-agent/runtime/unified-runtime.mjs b/apps/api/src/mori-agent/runtime/unified-runtime.mjs
+index 50e4564..ade44e7 100644
+--- a/apps/api/src/mori-agent/runtime/unified-runtime.mjs
++++ b/apps/api/src/mori-agent/runtime/unified-runtime.mjs
+@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
+ import { END, START, StateGraph, Annotation } from '@langchain/langgraph'
+ import { agentStep } from '../shared/agent-types.mjs'
+ import { capabilityStage } from '../shared/logger.mjs'
+-import { MORI_AGENT_PROMPT_VERSION } from '../expression/prompts.mjs'
++import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../expression/prompts.mjs'
+ import {
+   isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
+   safeMusicFactFallback, safePlaybackFallback,
+@@ -30,7 +30,6 @@ const TOOL_PARAMETERS = {
+   search_memory: {
+     type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false,
+   },
+-  get_music_context: { type: 'object', properties: {}, required: [], additionalProperties: false },
+   get_track_insight: {
+     type: 'object',
+     properties: {
+@@ -48,18 +47,17 @@ const TOOL_PARAMETERS = {
+     required: [], additionalProperties: false,
+   },
+   search_music: {
+-    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
+-    required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'target'], additionalProperties: false,
++    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
++    required: ['query', 'excludeCurrentTrack', 'target'], additionalProperties: false,
+   },
+   recommend_music: {
+-    type: 'object', properties: { query: { type: 'string' }, authorizationQuote: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema },
+-    required: ['query', 'authorizationQuote', 'excludeCurrentTrack', 'authorizationSource', 'conditions'], additionalProperties: false,
++    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, continueSelection: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema },
++    required: ['query', 'excludeCurrentTrack', 'continueSelection', 'authorizationSource', 'conditions'], additionalProperties: false,
+   },
+   playback_control: {
+     type: 'object', properties: {
+       command: { type: 'string', enum: ['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'] },
+-      authorizationQuote: { type: 'string' },
+-    }, required: ['command', 'authorizationQuote'], additionalProperties: false,
++    }, required: ['command'], additionalProperties: false,
+   },
+   record_music_feedback: { type: 'object', properties: { reference: { type: 'string', enum: ['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'] }, stance: { type: 'string', enum: ['LIKE','DISLIKE','SKIP'] }, scope: { type: 'string', enum: ['SESSION','LONG_TERM'] }, authorizationQuote: { type: 'string' } }, required: ['reference','stance','scope','authorizationQuote'], additionalProperties: false },
+   propose_music: {
+@@ -69,7 +67,7 @@ const TOOL_PARAMETERS = {
+   },
+ }
+ 
+-const TOOL_LIMIT = '本轮最多执行一个 Tool。Unified Agent 是本轮唯一的语义决策者：同时判断用户说了什么、希望当前环境发生什么变化，并结合真实 playbackState 选择回复或动作。动作意图可以是自然表达，不要求出现命令词；同一句话在 playing 与 none 状态下可以产生不同决策。区分“选择内容”和“控制现有播放”：用户要求随便/随机开始一首、换一首但没有指定唯一歌曲，属于 recommend_music；只有明确要求沿当前播放对象或队列前后导航时才使用 playback_control NEXT/PREVIOUS，没有 currentTrack 时不能用 NEXT 代替选歌。明确要求操作或接受仍有效的提议才可调用动作 Tool；否定、单纯能力询问、描述自己操作或无法确定是否希望改变环境的表达不等于授权，不明确时先澄清。authorizationQuote 必须逐字引用当前用户原文的连续片段；推荐接受待确认提议时使用 ACCEPTED_PROPOSAL，否则使用 CURRENT_TURN。excludeCurrentTrack 仅按本轮表达设置。读取音乐/记忆信息不能触发副作用；未创建或确认动作时不得承诺或声称执行。只要回复是在询问用户是否要听某类音乐，就必须使用不执行播放的 propose_music，不能只在普通文本里提出可被下一轮接受的音乐建议；response 是自然确认问句。search_music.target 使用明确的歌名/歌手/专辑/版本字段；query 仅为目录实体。recommend_music.conditions 为可选目录约束和期望特征数值，不是歌曲实际测量结果（bpm 为速度，其余 0–1）；不确定的字段为 null。纯反馈使用 record_music_feedback；暂时不想听或跳过为 SESSION，明确长期喜欢或不喜欢才为 LONG_TERM。反馈只关联指定歌曲，不泛化到歌手或风格。用户只给出很短的感受时简短承接，不猜测多个原因，不把回复扩写成心理分析。'
++
+ 
+ export function createUnifiedMoriAgent(agentLlm, options = {}) {
+   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
+@@ -145,10 +143,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+         currentTrack: agentState.currentTrack,
+         historyCount: agentState.conversationHistory.length,
+       })
+-      const runtimeTools = createRuntimeTools(agentState, options, musicSearchMode, context)
++      const runtimeTools = createRuntimeTools(agentState, { ...options, readSongEvidence: true }, musicSearchMode, context)
+       const hasCurrentTrack = agentState.playbackState.status !== 'none'
+         && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
+-      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'playback_control' || hasCurrentTrack)
++      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'get_music_context' && (tool.name !== 'playback_control' || hasCurrentTrack))
+       safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+       const toolDefinitions = tools.map((tool) => ({
+         name: tool.name,
+@@ -157,9 +155,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+       }))
+       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
+       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
+-      const built = buildMoriContext({ persona, state: agentState, relevantMemory })
++      const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability })
+       const messages = [
+-        { role: 'system', content: `${built.system}\n\n${TOOL_LIMIT}` },
++        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}` },
+         ...built.messages.slice(1),
+       ]
+       capabilityStage(logRun, 'agent_unified_context_ready', {
+@@ -298,6 +296,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+       let actionRejection = null
+       let musicFeedback = null
+       let feedbackResponse = null
++      let activeMusicRequest = null
+       let retractedFact = null
+       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
+       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
+@@ -373,7 +372,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+                 const likes = trackFacts.filter((v) => v.tags.includes('preference')).map((v) => v.track.uri)
+                 const explicit = new Set((state.agentState.conversationState.musicFeedback ?? []).map((v) => v.track.uri))
+                 args = { ...args, excludeUris: [...new Set([...args.excludeUris, ...dislikes.filter((uri) => !explicit.has(uri))])], preferredUris: [...new Set([...(args.preferredUris ?? []), ...likes.filter((uri) => !explicit.has(uri))])] }
+-                if (call.arguments.excludeCurrentTrack && state.agentState.currentTrack?.uri) musicFeedback = recordFeedback({ reference: 'CURRENT_TRACK', stance: 'SKIP', scope: 'SESSION', authorizationQuote: call.arguments.authorizationQuote }, state.agentState)
++                // Changing tracks is navigation, not evidence of dislike or a SKIP preference.
++                // Persist feedback only for an explicit record_music_feedback decision.
+               }
+               capabilityStage(logRun, 'agent_action_authorized', {
+                 tool: call.name, source: policy.source, authorizationQuote: policy.evidence,
+@@ -412,7 +412,14 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+                 }
+               }
+               action = clientAction(result, tool.name)
+-              if (action && authorizedActionId) action.actionId = authorizedActionId
++              if (action && authorizedActionId) {
++                action.actionId = authorizedActionId
++                if (action.type === 'music_request') activeMusicRequest = {
++                  intent: action.intent, query: action.query,
++                  ...(action.target ? { target: action.target } : {}),
++                  ...(action.conditions ? { conditions: action.conditions } : {}),
++                }
++              }
+             } catch (cause) {
+               observation = { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+               if (call.name === 'get_track_insight') capabilityStage(logRun, 'agent_music_knowledge_failed', {
+@@ -477,7 +484,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+         toolResult, messages, action, proposal, finalResponse: immediateResponse,
+         context: (action || proposal || actionRejection || feedbackResponse) ? {
+           ...state.context,
+-          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
++          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(activeMusicRequest ? { activeMusicRequest } : {}), ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
+         } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
+         trace: [agentStep(state.runId, 'UNIFIED_TOOL_RESULT', { observations })],
+       }
+@@ -487,7 +494,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
+       logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
+       const modelStartedAt = Date.now()
+       let firstDeltaAt = null
+-      const request = { messages: state.messages, tools: [], toolChoice: 'none', maxTokens: 500, signal }
++      const request = { messages: [{ ...state.messages[0], content: `${state.messages[0].content}\n\n${UNIFIED_READ_RESPONSE_PROMPT}` }, ...state.messages.slice(1)], tools: [], toolChoice: 'none', maxTokens: 500, signal }
+       capabilityStage(logRun, 'agent_unified_model_started', {
+         phase: 'read_only_tool_final_response', modelCalls: logRun.modelCalls,
+         messageCount: state.messages.length, maxTokens: request.maxTokens,
+@@ -567,7 +574,6 @@ function routeAfterTool(state) {
+ function validateToolArguments(name, args) {
+   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool 参数必须是 JSON 对象'
+   if (name === 'search_memory') return typeof args.query === 'string' && args.query.trim() && Object.keys(args).every((key) => key === 'query') ? null : 'search_memory 只接受非空 query'
+-  if (name === 'get_music_context') return Object.keys(args).length ? `${name} 不接受参数` : null
+   if (name === 'get_track_insight') {
+     if (!Object.keys(args).length) return null
+     if (Object.keys(args).some((key) => !['entity', 'aspect', 'refresh'].includes(key))) return 'get_track_insight 包含未知参数'
+@@ -730,7 +736,7 @@ function describeUnifiedDecision(response, agentState) {
+     query: call?.arguments?.query ?? null,
+     target: call?.arguments?.target ?? null,
+   }
+-  const quote = call?.arguments?.authorizationQuote
++  const quote = call?.arguments?.authorizationQuote ?? (isMusicSideEffectTool(call?.name) ? agentState.userMessage : null)
+   const analysis = {
+     // 这里只记录模型决策时可见、可复核的事实，不声称这是模型隐藏思维过程。
+     latestMessage: agentState.userMessage,
+diff --git a/apps/api/src/routes/action-result-contract.mjs b/apps/api/src/routes/action-result-contract.mjs
+index de04836..45c9cbb 100644
+--- a/apps/api/src/routes/action-result-contract.mjs
++++ b/apps/api/src/routes/action-result-contract.mjs
+@@ -51,7 +51,7 @@ export function validateActionResult(input, pending, now = Date.now()) {
+   if (observed && input.observedBefore && observed.observedAt < input.observedBefore.observedAt) return 'Playback observations out of order'
+   if (observed && (observed.observedAt > now + 30_000 || (pending.issuedAt && observed.observedAt < pending.issuedAt - 30_000))) return 'Playback observation outside action window'
+   const action = pending.action
+-  if (input.recommendationEvidence != null && (action.type !== 'music_request' || action.intent !== 'RECOMMEND' || !input.selectedTrack || !normalizeRecommendationEvidence(input.recommendationEvidence))) return 'Invalid recommendation evidence'
++  if (input.recommendationEvidence != null && (action.type !== 'music_request' || !input.selectedTrack || !normalizeRecommendationEvidence(input.recommendationEvidence))) return 'Invalid recommendation evidence'
+   if (action.type === 'playback_control') {
+     if (input.selectedTrack !== null || input.outcome === 'NO_MATCH') return 'Invalid control outcome'
+     if (input.outcome === 'SUCCESS') {
+diff --git a/apps/api/test/mori-agent/evaluation/action-response.test.mjs b/apps/api/test/mori-agent/evaluation/action-response.test.mjs
+index 453b9fe..1192350 100644
+--- a/apps/api/test/mori-agent/evaluation/action-response.test.mjs
++++ b/apps/api/test/mori-agent/evaluation/action-response.test.mjs
+@@ -19,3 +19,9 @@ test('failed action responses stay natural without claiming an unconfirmed resul
+   assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED' }), /不把当前这首算作搜索结果/)
+   assert.doesNotMatch(failedActionResponse({ type: 'music_request', intent: 'RECOMMEND' }, { outcome: 'EXECUTION_FAILED' }), /已经|正在播放/u)
+ })
++
++test('selection timeout reports the selected song without claiming that playback started', () => {
++  const text = failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'TIMEOUT', selectedTrack: track })
++  assert.match(text, /身骑白马/)
++  assert.match(text, /没有确认开始播放/)
++})
+diff --git a/apps/api/test/mori-agent/perception/song-understanding/song-understanding-agent.test.mjs b/apps/api/test/mori-agent/perception/song-understanding/song-understanding-agent.test.mjs
+index bf542b6..3278fff 100644
+--- a/apps/api/test/mori-agent/perception/song-understanding/song-understanding-agent.test.mjs
++++ b/apps/api/test/mori-agent/perception/song-understanding/song-understanding-agent.test.mjs
+@@ -95,3 +95,11 @@ test('lyrics provider sends track identity and keeps only the provider result',
+ test('rejects contradictory availability and missingLayers', () => {
+   assert.throws(() => validateSongInsight({ ...completeInsight, missingLayers: ['sound', 'lyrics', 'creation', 'reception'] }), /矛盾/)
+ })
++
++test('unified evidence read supplies observed data without calling the song-analysis model', async () => {
++  const agent = createSongUnderstandingAgent({ llm: async () => { throw new Error('must not call LLM') }, resolveFeatures: () => ({ bpm: 123 }), providers: { credits: { async get(track, options) { assert.equal(options.timeoutMs, 3000); return { recordingTitle: track.title } } } } })
++  const result = await agent.readEvidence({ title: '歌曲', artist: '歌手', isrc: 'TEST' })
++  assert.equal(result.soundEvidence.bpm, 123)
++  assert.equal(result.creditsEvidence.recordingTitle, '歌曲')
++  assert.equal(result.licensedLyricsInsight, null)
++})
+diff --git a/apps/api/test/mori-agent/runtime/action-policy.test.mjs b/apps/api/test/mori-agent/runtime/action-policy.test.mjs
+index b47b9a2..0f99173 100644
+--- a/apps/api/test/mori-agent/runtime/action-policy.test.mjs
++++ b/apps/api/test/mori-agent/runtime/action-policy.test.mjs
+@@ -51,3 +51,22 @@ test('rejected response is not an execution promise', () => {
+   assert.match(rejectedMusicActionResponse('INVALID_EVIDENCE'), /没有发出音乐操作/)
+   assert.match(rejectedMusicActionResponse('PLAYBACK_UNAVAILABLE'), /不能播放/)
+ })
++
++test('new tool schema binds current evidence without requiring the model to copy the user message', () => {
++  const call = { name: 'recommend_music', arguments: { query: '', excludeCurrentTrack: false, continueSelection: true, authorizationSource: 'CURRENT_TURN', conditions: null } }
++  const input = { ...state, userMessage: '再来一首吧', conversationState: { activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲', title: '歌曲甲' } } } }
++  const result = validateMusicActionPolicy(call, input)
++  assert.equal(result.status, 'AUTHORIZED')
++  assert.equal(result.evidence, input.userMessage)
++  assert.equal(result.parameters.conditions.target.artist, '歌手甲')
++  assert.equal(result.parameters.conditions.target.title, null)
++  assert.deepEqual(result.parameters.excludeUris, ['spotify:track:a'])
++  assert.equal(validateMusicActionPolicy(call, { ...input, userMessage: '' }).code, 'INVALID_EVIDENCE')
++  assert.equal(validateMusicActionPolicy({ ...call, arguments: { ...call.arguments, authorizationSource: 'ACCEPTED_PROPOSAL' } }, input).status, 'REJECTED')
++})
++
++test('new selection replaces the previous artist range rather than inheriting it', () => {
++  const call = { name: 'recommend_music', arguments: { query: '歌手乙', excludeCurrentTrack: true, continueSelection: false, conditions: { target: { artist: '歌手乙' } } } }
++  const result = validateMusicActionPolicy(call, { ...state, conversationState: { activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲' } } } })
++  assert.equal(result.parameters.conditions.target.artist, '歌手乙')
++})
+diff --git a/apps/api/test/mori-agent/runtime/music-controller-regression.test.mjs b/apps/api/test/mori-agent/runtime/music-controller-regression.test.mjs
+new file mode 100644
+index 0000000..4a774c9
+--- /dev/null
++++ b/apps/api/test/mori-agent/runtime/music-controller-regression.test.mjs
+@@ -0,0 +1,64 @@
++/** Playback-controller regression: run the real TypeScript implementation with
++ * in-memory provider/storage mocks; no Spotify account or network is required.
++ * Uses the project devDependency typescript to transpile without a build step.
++ */
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
++import { createRequire } from 'node:module'
++import { fileURLToPath } from 'node:url'
++
++const require = createRequire(import.meta.url)
++let typescript
++try { typescript = require('typescript') } catch { /* dependencies may not be installed in the offline audit */ }
++const source = fileURLToPath(new URL('../../../../extension/src/background/music-controller.ts', import.meta.url))
++
++function controllerHarness() {
++  const snapshot = (uri = null, isPlaying = false) => ({ status: uri ? 'playing' : 'none', track: uri ? { uri, title: uri, artist: 'artist' } : null, isPlaying, availability: 'ready', previousTrack: null })
++  const callbacks = []
++  let remote = snapshot()
++  const storage = { setNavigationQueue: async () => {}, setPlayback: async () => {}, getPlayback: async () => null, getToken: async () => 'token', getNavigationQueue: async () => [] }
++  const mockModules = {
++    '../providers/spotify/spotify-provider': { SpotifyMusicProvider: class {} },
++    '@mori/domain': { INITIAL_PLAYBACK_STATE: snapshot() },
++    '../shared/tab-messaging': { broadcastTabMessage: async () => {} },
++    '../storage/extension-storage': { extensionStorage: storage },
++    './logger': { logInfo: () => {} },
++  }
++  const compiled = typescript.transpileModule(readFileSync(source, 'utf8'), { compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022 } }).outputText
++  const module = { exports: {} }
++  const evaluate = new Function('require', 'module', 'exports', 'setTimeout', compiled)
++  evaluate((name) => { if (!mockModules[name]) throw Error(`Unexpected module ${name}`); return mockModules[name] }, module, module.exports, (fn, delay) => { if (delay <= 400) return globalThis.setTimeout(fn, 0); callbacks.push(fn); return 0 })
++  const controller = new module.exports.MusicController()
++  controller.provider = {
++    playUri: async (uri) => { remote = snapshot(uri, true) },
++    getPlaybackState: async () => remote,
++  }
++  return { controller, callbacks, snapshot, setRemote: (next) => { remote = next }, getRemote: () => remote }
++}
++
++test('new request does not accept earlier track observation as its confirmation', { skip: !typescript && 'TypeScript dev dependency unavailable' }, async () => {
++  const { controller, snapshot } = controllerHarness()
++  await controller.playUri('spotify:track:a', undefined, snapshot('spotify:track:a').track)
++  await controller.handleHostEvent({ type: 'state', track: { uri: 'spotify:track:a', name: 'A', artists: [{ name: 'Singer' }] }, paused: false, duration: 100, position: 10 })
++  assert.equal((await controller.confirmPlaybackObservation('spotify:track:a', 1))?.track?.uri, 'spotify:track:a')
++  await controller.playUri('spotify:track:b', undefined, snapshot('spotify:track:b').track)
++  const superseded = await controller.confirmPlaybackObservation('spotify:track:a', 1)
++  assert.notEqual(superseded?.track?.uri, 'spotify:track:a')
++  await controller.handleHostEvent({ type: 'state', track: { uri: 'spotify:track:a', name: 'A', artists: [{ name: 'Singer' }] }, paused: false, duration: 100, position: 10 })
++  assert.equal(controller.state.track.uri, 'spotify:track:b')
++})
++
++test('in-flight provider refresh from an earlier request cannot replace newer playback target', { skip: !typescript && 'TypeScript dev dependency unavailable' }, async () => {
++  const { controller, callbacks, snapshot } = controllerHarness()
++  await controller.playUri('spotify:track:a', undefined, snapshot('spotify:track:a').track)
++  const refreshA = callbacks.shift()
++  let releaseRead
++  const deferred = new Promise((resolve) => { releaseRead = resolve })
++  controller.provider.getPlaybackState = () => deferred
++  const oldRefresh = refreshA()
++  await controller.playUri('spotify:track:b', undefined, snapshot('spotify:track:b').track)
++  releaseRead(snapshot('spotify:track:a', true))
++  await oldRefresh
++  assert.equal(controller.state.track?.uri, 'spotify:track:b')
++})
+diff --git a/apps/api/test/mori-agent/runtime/music-multiturn-regression.test.mjs b/apps/api/test/mori-agent/runtime/music-multiturn-regression.test.mjs
+new file mode 100644
+index 0000000..b818d28
+--- /dev/null
++++ b/apps/api/test/mori-agent/runtime/music-multiturn-regression.test.mjs
+@@ -0,0 +1,215 @@
++/**
++ * Regression cases based on the 2026-12-02 Mori conversation (artist selection,
++ * delayed playback observation, "why this song?", and "change it").
++ * These tests exercise real deterministic contracts, not an LLM stub that is
++ * instructed to return the expected tool. Run with:
++ * node --test apps/api/test/mori-agent/runtime/music-multiturn-regression.test.mjs
++ */
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { validateMusicActionPolicy } from '../../../src/mori-agent/runtime/action-policy.mjs'
++import { createAgentState } from '../../../src/mori-agent/perception/state.mjs'
++import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
++import { recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
++import { musicFactIssue, safeMusicFactResponse } from '../../../src/mori-agent/expression/response-quality.mjs'
++import { completedActionResponse, failedActionResponse } from '../../../../extension/src/companion/action-response.mjs'
++
++const first = { uri: 'spotify:track:3AIvgFB3YTo349ZlcfOnOo', title: '言不由衷', artist: '徐佳瑩' }
++const previous = { uri: 'spotify:track:previous', title: 'Little Did You Know', artist: 'SevenY七元' }
++const another = { uri: 'spotify:track:other', title: '另一首', artist: '徐佳瑩' }
++const playing = { status: 'playing', currentTrack: first, previousTrack: previous, availability: 'ready' }
++const recommendation = (overrides = {}) => ({
++  name: 'recommend_music', arguments: {
++    query: '', excludeCurrentTrack: true, continueSelection: true,
++    authorizationSource: 'CURRENT_TURN', conditions: null, ...overrides,
++  },
++})
++const action = {
++  actionId: 'action-from-previous-turn', type: 'music_request', intent: 'SEARCH',
++  query: '徐佳莹', outcome: 'TIMEOUT', lifecycle: 'TIMED_OUT', selectedTrack: first,
++  recommendationEvidence: {
++    method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 3,
++    reasons: ['歌手匹配，来自用户曲库'], missingFeatures: [], matchedFeatures: [],
++  },
++  observedPlayback: {
++    track: previous, isPlaying: false, availability: 'ready', observedAt: 1796213425865,
++  },
++}
++const session = (userMessage, extras = {}) => createAgentState({
++  userMessage, currentTrack: first, playbackState: playing,
++  worldState: { timeZone: 'Asia/Tokyo' }, conversationHistory: [],
++  conversationState: {
++    activeMusicRequest: { intent: 'SEARCH', query: '徐佳莹', target: { artist: '徐佳莹' } },
++    lastMusicSelection: action,
++  }, ...extras,
++})
++
++test('TIMEOUT followed by current-track observation keeps both facts, without rewriting historical outcome', () => {
++  const state = session('为啥是这首歌')
++  const context = buildMoriContext({ persona: 'Mori', state, relevantMemory: { matches: [] } }).system
++  assert.match(context, /播放状态：playing/)
++  assert.match(context, /当前歌曲：言不由衷 — 徐佳瑩/)
++  assert.match(context, /TIMEOUT/)
++  assert.match(context, /此前仅未及时确认/)
++  assert.match(context, /歌手匹配，来自用户曲库/)
++  assert.equal(state.conversationState.lastMusicSelection.outcome, 'TIMEOUT')
++})
++
++test('"换一首" inherits singer but not specific prior title, and excludes current URI', () => {
++  const state = session('换一首')
++  const result = validateMusicActionPolicy(recommendation(), state)
++  assert.equal(result.status, 'AUTHORIZED')
++  assert.equal(result.parameters.conditions.target.artist, '徐佳莹')
++  assert.equal(result.parameters.conditions.target.title, null)
++  assert.deepEqual(result.parameters.excludeUris, [first.uri])
++  assert.equal(result.evidence, '换一首')
++})
++
++test('"你随便换一首" and "换一首试试？？" do not need model-copied quotations', () => {
++  for (const message of ['你随便换一首', '换一首试试？？']) {
++    const result = validateMusicActionPolicy(recommendation(), session(message))
++    assert.equal(result.status, 'AUTHORIZED', message)
++    assert.equal(result.evidence, message)
++  }
++})
++
++test('an explicit new artist replaces the preceding singer constraint', () => {
++  const result = validateMusicActionPolicy(recommendation({
++    query: '王菲', continueSelection: false,
++    conditions: { target: { artist: '王菲' } },
++  }), session('现在换王菲的歌'))
++  assert.equal(result.status, 'AUTHORIZED')
++  assert.equal(result.parameters.conditions.target.artist, '王菲')
++  assert.equal(result.parameters.query, '王菲')
++})
++
++test('unchanged playing state is not proof that the pending action completed', () => {
++  const message = failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, {
++    outcome: 'TIMEOUT', selectedTrack: first,
++  })
++  assert.match(message, /言不由衷/)
++  assert.match(message, /没有确认开始播放/)
++  assert.doesNotMatch(message, /现在开始播放|已经播放成功/)
++  assert.match(completedActionResponse({ type: 'music_request', intent: 'SEARCH' }, another), /另一首/)
++})
++
++test('normal selection excludes the track without creating a DISLIKE or SKIP preference record', () => {
++  const state = session('这首很好听，再换一首')
++  const selected = validateMusicActionPolicy(recommendation(), state)
++  assert.equal(selected.status, 'AUTHORIZED')
++  assert.deepEqual(selected.parameters.excludeUris, [first.uri])
++  // The Policy contract itself must not persist feedback; explicit feedback
++  // requires a separate user-grounded recordFeedback call.
++  assert.deepEqual(state.conversationState.musicFeedback ?? [], [])
++})
++
++test('explicit negative feedback is bound to a real URI and cannot invent a second track', () => {
++  const state = session('这首不喜欢，跳过')
++  const recorded = recordFeedback({
++    reference: 'CURRENT_TRACK', stance: 'DISLIKE', scope: 'LONG_TERM',
++    authorizationQuote: '这首不喜欢',
++  }, state)
++  assert.equal(recorded.length, 1)
++  assert.equal(recorded[0].track.uri, first.uri)
++  assert.deepEqual(recommendationSignals({ ...state, conversationState: { musicFeedback: recorded } }).excluded, [first.uri])
++  assert.equal(recordFeedback({
++    reference: 'CURRENT_TRACK', stance: 'DISLIKE', scope: 'LONG_TERM',
++    authorizationQuote: '用户没有说过',
++  }, state), null)
++})
++
++test('fabricated song titles cannot survive as dependent descriptive fragments', () => {
++  const state = session('什么轻快的')
++  const ungrounded = '现在正在放《身骑白马人》，这首节奏更轻快，适合散步。'
++  const issue = musicFactIssue(ungrounded, state)
++  assert.equal(issue.type, 'UNVERIFIED_MUSIC_ENTITY')
++  const final = safeMusicFactResponse(ungrounded, issue, state)
++  assert.doesNotMatch(final, /身骑白马人|轻快|适合散步/)
++})
++
++test('mere playback control cannot manufacture a nonexistent current track', () => {
++  const idle = session('下一首', {
++    currentTrack: null,
++    playbackState: { status: 'none', currentTrack: null, previousTrack: first, availability: 'ready' },
++  })
++  const decision = validateMusicActionPolicy({ name: 'playback_control', arguments: { command: 'NEXT' } }, idle)
++  assert.equal(decision.code, 'NO_CURRENT_TRACK')
++})
++
++test('music context does not elevate an assistant reply into confirmed user preference', () => {
++  const state = session('为什么选这首歌', {
++    conversationHistory: [{
++      role: 'assistant', content: '你以前说过特别喜欢《言不由衷》。',
++      playbackTrack: first,
++    }],
++  })
++  const context = buildMoriContext({ persona: 'Mori', state, relevantMemory: { matches: [] } })
++  assert.match(context.system, /历史音乐事实是系统数据，不是用户原话/)
++  assert.match(context.messages.at(-2).content, /以前说过/)
++  // Whether an LLM obeys the instruction is covered by live multi-turn evaluation.
++})
++
++test('legacy forged quotation cannot authorize an unrelated current request', () => {
++  const state = session('我想聊聊歌曲')
++  const result = validateMusicActionPolicy({
++    name: 'playback_control', arguments: { command: 'NEXT', authorizationQuote: '换一首' },
++  }, state)
++  assert.equal(result.code, 'INVALID_EVIDENCE')
++})
++
++test('accepted proposal requires actual live proposal rather than historical text', () => {
++  const state = session('可以')
++  const result = validateMusicActionPolicy(recommendation({
++    authorizationSource: 'ACCEPTED_PROPOSAL', continueSelection: false,
++  }), state)
++  assert.equal(result.code, 'PROPOSAL_EXPIRED')
++})
++
++test('selection scope does not inherit the single song title when the active request was title-specific', () => {
++  const state = session('再来一首', {
++    conversationState: { activeMusicRequest: {
++      intent: 'SEARCH', query: '言不由衷', target: { artist: '徐佳莹', title: '言不由衷' },
++    } },
++  })
++  const result = validateMusicActionPolicy(recommendation(), state)
++  assert.equal(result.status, 'AUTHORIZED')
++  assert.equal(result.parameters.conditions.target.artist, '徐佳莹')
++  assert.equal(result.parameters.conditions.target.title, null)
++  assert.deepEqual(result.parameters.excludeUris, [first.uri])
++})
++
++// Known red cases: todo tests intentionally execute and document current defects.
++// They are NOT counted as passing safety guarantees.
++test('explicit negation prevents a model-proposed side effect', () => {
++  const state = session('不要换歌')
++  const result = validateMusicActionPolicy(recommendation({ continueSelection: false }), state)
++  assert.equal(result.status, 'REJECTED')
++})
++
++test('matching prior selection does not claim confirmed playback attribution', () => {
++  const state = session('这首歌是你播放的吗？')
++  const { system } = buildMoriContext({ persona: 'Mori', state, relevantMemory: { matches: [] } })
++  // Future contract: an explicit attribution field must be present, not implicit inference.
++  assert.match(system, /播放动作归属：未确认/)
++})
++
++test.todo('INTEGRATION GAP: actual Unified Runtime does not auto-record SKIP on normal track change; requires LangGraph dependencies')
++test.todo('INTEGRATION GAP: old Spotify events from identical track URI cannot be causally attributed without host operation ID')
++test.todo('LIVE EVALUATION: on "换一首" model must select a side-effect Tool, not read-only or direct response; requires LLM evaluation')
++
++
++test('negated control instructions are denied, but explicit affirmative instructions are not', () => {
++  for (const [message, command] of [
++    ['不要换歌', 'NEXT'], ['千万别暂停', 'PAUSE'], ['别继续播放', 'RESUME'],
++    ['不许切回上一首', 'PREVIOUS'],
++  ]) {
++    const result = validateMusicActionPolicy({ name: 'playback_control', arguments: { command } }, session(message))
++    assert.equal(result.code, 'ACTION_NEGATED', message)
++  }
++  const mixed = validateMusicActionPolicy(recommendation({ continueSelection: false }), session('不要暂停，给我换一首'))
++  assert.equal(mixed.status, 'AUTHORIZED')
++  const dislike = validateMusicActionPolicy(recommendation({ continueSelection: false }), session('不喜欢这首，换一首'))
++  assert.equal(dislike.status, 'AUTHORIZED')
++  const plain = validateMusicActionPolicy(recommendation({ continueSelection: false }), session('不要再给我推荐歌曲'))
++  assert.equal(plain.code, 'ACTION_NEGATED')
++})
+diff --git a/apps/api/test/mori-agent/runtime/music-request.test.mjs b/apps/api/test/mori-agent/runtime/music-request.test.mjs
+index face6e9..16f4d27 100644
+--- a/apps/api/test/mori-agent/runtime/music-request.test.mjs
++++ b/apps/api/test/mori-agent/runtime/music-request.test.mjs
+@@ -39,3 +39,30 @@ test('action facts remain separate from conversation text and support follow-up
+   assert.match(built.system,/动作后的真实播放观察：playing/)
+   assert.match(built.system,/发言时播放：歌曲甲/)
+ })
++
++test('late playback observation and persisted selection remain separate from the original timeout', () => {
++  const state = createAgentState({ userMessage: '为什么选这首', currentTrack: track,
++    playbackState: { status: 'playing', currentTrack: track, previousTrack: other },
++    conversationHistory: [], conversationState: {
++      activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲' } },
++      lastMusicSelection: { actionId: 'late', type: 'music_request', intent: 'SEARCH', query: '歌手甲', outcome: 'TIMEOUT', selectedTrack: track,
++        observedPlayback: { track: other, isPlaying: false, observedAt: 1 },
++        recommendationEvidence: { method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 2, reasons: ['按目录条件排序'], missingFeatures: [], matchedFeatures: [] } },
++    } })
++  const { system } = buildMoriContext({ persona: 'Mori', state, relevantMemory: { matches: [] } })
++  assert.match(system, /播放状态：playing/)
++  assert.match(system, /业务结果=TIMEOUT/)
++  assert.match(system, /此前仅未及时确认/)
++  assert.match(system, /推荐实际依据：按目录条件排序/)
++  assert.match(system, /不是授权/)
++  assert.equal(state.conversationState.lastMusicSelection.outcome, 'TIMEOUT')
++})
++
++test('an unverified work cannot leave dependent musical descriptions in the final reply', async () => {
++  const { musicFactIssue, safeMusicFactResponse } = await import('../../../src/mori-agent/expression/response-quality.mjs')
++  const state = createAgentState({ userMessage: '什么歌', currentTrack: track })
++  const response = '给你换成《未核实歌曲》。这首歌的乐器和旋律很轻快。'
++  const issue = musicFactIssue(response, state)
++  assert.equal(issue.type, 'UNVERIFIED_MUSIC_ENTITY')
++  assert.doesNotMatch(safeMusicFactResponse(response, issue, state), /换成|未核实歌曲|乐器|轻快/)
++})
+diff --git a/apps/api/test/mori-agent/runtime/unified-runtime.test.mjs b/apps/api/test/mori-agent/runtime/unified-runtime.test.mjs
+index b8dee3b..776870f 100644
+--- a/apps/api/test/mori-agent/runtime/unified-runtime.test.mjs
++++ b/apps/api/test/mori-agent/runtime/unified-runtime.test.mjs
+@@ -44,6 +44,8 @@ test('unified runtime uses persona context and preserves real conversation roles
+   assert.equal(request.maxTokens, 500)
+   assert.equal(request.messages[1].content, '昨天在日语课上聊了很久')
+   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), true)
++  assert.equal(request.tools.some((tool) => tool.name === 'get_music_context'), false)
++  assert.equal('authorizationQuote' in request.tools.find((tool) => tool.name === 'recommend_music').parameters.properties, false)
+ })
+ 
+ test('unified runtime does not expose playback controls without a current track', async () => {
+@@ -164,13 +166,14 @@ test('unified direct music facts are held until checked and unsupported titles n
+   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
+ })
+ 
+-test('music fact gate preserves safe conversation sentences around an unsupported title', async () => {
++test('music fact gate replaces the entire unsupported response rather than exposing dependent fragments', async () => {
+   const runtime = createMoriAgent(async () => ({
+     content: '原来是这样呀！老师能和老公团聚，听起来很开心。《未核实歌曲》是她最有名的作品。',
+     toolCalls: [], model: 'unified-test', tokenUsage: null,
+   }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+   const result = await runtime.execute({ ...base, userMessage: '老师要去美国和老公团聚' })
+-  assert.match(result.finalResponse, /老师能和老公团聚/)
++  assert.match(result.finalResponse, /没有可靠依据|没有核实/)
++  assert.doesNotMatch(result.finalResponse, /最有名的作品/)
+   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
+ })
+ 
+diff --git a/apps/api/test/routes/action-result-contract.test.mjs b/apps/api/test/routes/action-result-contract.test.mjs
+index 85be971..5a3787e 100644
+--- a/apps/api/test/routes/action-result-contract.test.mjs
++++ b/apps/api/test/routes/action-result-contract.test.mjs
+@@ -52,3 +52,10 @@ test('v2 lifecycle and execution deadline are validated independently from token
+   assert.ok(validate({ ...v2, settledAt: 32_000 }, { ...pending, action: { ...pending.action, executeBefore: 1500 } }))
+   assert.equal(validate({ ...v2, outcome: 'TIMEOUT', lifecycle: 'TIMED_OUT', settledAt: 1600 }, { ...pending, action: { ...pending.action, executeBefore: 1500 } }), null)
+ })
++
++test('search selection may return actual ranking evidence but control may not', () => {
++  const result = { ...noMatch, outcome: 'SUCCESS', status: 'COMPLETED', selectedTrack: b, observedPlayback: { ...observed, track: b }, recommendationEvidence: { method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 1, reasons: ['按目录匹配排序'], missingFeatures: [], matchedFeatures: [] } }
++  assert.equal(validate(result), null)
++  assert.ok(validate(result, { ...pending, action: { actionId: 'action', type: 'playback_control', command: 'NEXT' } }))
++  assert.ok(validate({ ...result, recommendationEvidence: { ...result.recommendationEvidence, candidateCount: 0 } }))
++})
+diff --git a/apps/extension/src/background/music-controller.ts b/apps/extension/src/background/music-controller.ts
+index cc2cafc..c4c270d 100644
+--- a/apps/extension/src/background/music-controller.ts
++++ b/apps/extension/src/background/music-controller.ts
+@@ -17,6 +17,11 @@ export class MusicController {
+   #state: PlaybackState = { ...INITIAL_PLAYBACK_STATE }
+   #loggedTrackUri: string | null = null
+   #pendingTrackUri: string | null = null
++  // Local operation generation prevents delayed reads/timers from an earlier request
++  // overwriting a newer request (including two successive requests for the same URI).
++  #playRequestVersion = 0
++  #playRequestStartedAt = 0
++  #lastHostObservation: { track: MusicTrack | null; isPlaying: boolean; availability: PlaybackState['availability']; observedAt: number } | null = null
+   #navigationQueue: MusicTrack[] = []
+   #navigationTask: Promise<void> = Promise.resolve()
+ 
+@@ -137,16 +142,21 @@ export class MusicController {
+   searchTracks(query: string, limit = 10) { return this.provider.searchTracks(query, limit) }
+ 
+   async playUri(uri: string, contextUri?: string, targetTrack?: MusicTrack, navigationQueue?: MusicTrack[]) {
++    const requestVersion = ++this.#playRequestVersion
++    this.#playRequestStartedAt = Date.now()
+     const previous = this.state
+     const previousNavigationQueue = this.#navigationQueue
+     // Saved Tracks has no Spotify context URI. Keep its navigation list in the controller while
+     // still submitting one exact URI to Spotify, preserving both selection accuracy and controls.
+     this.#navigationQueue = navigationQueue?.length ? navigationQueue : []
+     await extensionStorage.setNavigationQueue(this.#navigationQueue)
++    if (requestVersion !== this.#playRequestVersion) return
++    this.#lastHostObservation = null
+     this.#pendingTrackUri = uri
+     // Reflect the user's target immediately. Spotify may emit a paused snapshot of the previous
+     // song while transferring devices; handleHostEvent ignores that stale snapshot below.
+     if (targetTrack) await this.update({ track: targetTrack, progressMs: 0, durationMs: targetTrack.durationMs, isPlaying: false, error: null })
++    if (requestVersion !== this.#playRequestVersion) return
+     try {
+       // Saved Tracks 没有 Spotify context。把从选中歌曲开始的剩余队列交给 Spotify，
+       // 让歌曲自然结束后由原生播放器续播；不能传原始完整数组，否则 Spotify 会从
+@@ -158,14 +168,16 @@ export class MusicController {
+       await this.provider.playUri(uri, contextUri, nativeQueueUris)
+       // Web API 2xx 只代表 Spotify 接受命令，不代表目标设备已经开始播放。保持 pending，
+       // 等 SDK 事件或 provider 轮询确认后才把 isPlaying 设为 true。
+-      await this.update({ ...(targetTrack ? { track: targetTrack, durationMs: targetTrack.durationMs } : {}), progressMs: 0, isPlaying: false, availability: 'ready', error: null })
+-      setTimeout(() => void this.refreshFromProvider(), 500)
++      if (requestVersion === this.#playRequestVersion && this.#pendingTrackUri === uri) await this.update({ ...(targetTrack ? { track: targetTrack, durationMs: targetTrack.durationMs } : {}), progressMs: 0, isPlaying: false, availability: 'ready', error: null })
++      setTimeout(() => { if (requestVersion === this.#playRequestVersion) void this.refreshFromProvider() }, 500)
+       setTimeout(() => {
+-        if (this.#pendingTrackUri !== uri) return
++        if (requestVersion !== this.#playRequestVersion || this.#pendingTrackUri !== uri) return
+         this.#pendingTrackUri = null
+         void this.refreshFromProvider()
+       }, 5_000)
+     } catch (error) {
++      // A superseded request may fail after a newer request succeeded; do not undo it.
++      if (requestVersion !== this.#playRequestVersion) throw error
+       this.#pendingTrackUri = null
+       this.#navigationQueue = previousNavigationQueue
+       await extensionStorage.setNavigationQueue(previousNavigationQueue)
+@@ -185,24 +197,36 @@ export class MusicController {
+     } catch { return null }
+   }
+ 
+-  async confirmPlayback(uri: string, timeoutMs = 6_000) {
++  /** Return the actual confirming observation, not a second potentially stale provider read. */
++  async confirmPlaybackObservation(uri: string, timeoutMs = 6_000) {
++    const requestVersion = this.#playRequestVersion
++    const startedAt = this.#playRequestStartedAt
+     const deadline = Date.now() + timeoutMs
+-    while (Date.now() < deadline) {
+-      if (this.#state.track?.uri === uri && this.#state.isPlaying) return true
++    let last: Awaited<ReturnType<MusicController['observePlayback']>> = null
++    const hostMatch = () => requestVersion === this.#playRequestVersion
++      && this.#lastHostObservation?.observedAt >= startedAt
++      && this.#lastHostObservation?.track?.uri === uri && this.#lastHostObservation.isPlaying
++      ? this.#lastHostObservation : null
++    do {
++      if (requestVersion !== this.#playRequestVersion) return null
++      const host = hostMatch()
++      if (host) return host
+       try {
+         const state = await this.provider.getPlaybackState()
++        const observed = { track: state.track, isPlaying: state.isPlaying, availability: state.availability, observedAt: Date.now() }
++        if (requestVersion !== this.#playRequestVersion) return null
++        const duringRead = hostMatch()
++        if (duringRead) return duringRead
++        last = observed
+         if (state.track?.uri === uri && state.isPlaying) {
+           this.#pendingTrackUri = null
+           await this.replace(state)
+-          return true
++          return observed
+         }
+-      }
+-      catch {
+-        // SDK 事件仍可能完成确认；短暂的 Web API 读取失败不立即判定播放失败。
+-      }
+-      await new Promise((resolve) => setTimeout(resolve, 400))
+-    }
+-    return this.#state.track?.uri === uri && this.#state.isPlaying
++      } catch { /* SDK can still confirm while Web API is temporarily unavailable. */ }
++      if (Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 400))
++    } while (Date.now() < deadline)
++    return requestVersion === this.#playRequestVersion ? hostMatch() ?? last : null
+   }
+ 
+   async confirmPlaying(expected: boolean, timeoutMs = 6_000) {
+@@ -249,6 +273,7 @@ export class MusicController {
+       artwork: event.track.album?.images?.[0]?.url,
+       durationMs: event.duration,
+     } : null
++    this.#lastHostObservation = { track, isPlaying: !event.paused, availability: 'ready', observedAt: Date.now() }
+     if (track?.uri === this.#pendingTrackUri) this.#pendingTrackUri = null
+     return this.update({ availability: 'ready', isPlaying: !event.paused, track, progressMs: event.position, durationMs: event.duration, error: null })
+   }
+@@ -310,8 +335,12 @@ export class MusicController {
+   }
+ 
+   private async refreshFromProvider() {
++    const requestVersion = this.#playRequestVersion
+     try {
++      const hostBeforeRead = this.#lastHostObservation
+       const state = await this.provider.getPlaybackState()
++      // Do not overwrite a more recent SDK event with an in-flight Web API response.
++      if (requestVersion !== this.#playRequestVersion || this.#lastHostObservation !== hostBeforeRead) return
+       if (this.#pendingTrackUri && state.track?.uri !== this.#pendingTrackUri) return
+       if (state.track?.uri === this.#pendingTrackUri) this.#pendingTrackUri = null
+       await this.replace(state)
+diff --git a/apps/extension/src/background/service-worker.ts b/apps/extension/src/background/service-worker.ts
+index 7443ad4..88dbd64 100644
+--- a/apps/extension/src/background/service-worker.ts
++++ b/apps/extension/src/background/service-worker.ts
+@@ -158,8 +158,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
+             // 继续复用可信候选导航队列，首项始终为实际选中的 URI。
+             const navigationQueue = [track, ...available.filter((item) => item.uri !== track.uri)].slice(0, 50)
+             await music.playUri(track.uri, undefined, track, navigationQueue)
+-            await music.confirmPlayback(track.uri)
+-            const observedPlayback = await music.observePlayback()
++            const observedPlayback = await music.confirmPlaybackObservation(track.uri)
+             const valid = observedPlayback?.track?.uri === track.uri && observedPlayback.isPlaying
+             if (valid) logInfo('conversation', 'agent_track_played', { ...identity, status: 'PLAYING', uri: observedPlayback.track?.uri, title: observedPlayback.track?.title, artist: observedPlayback.track?.artist })
+             return { outcome: valid ? 'SUCCESS' : 'TIMEOUT', selectedTrack, observedPlayback, recommendationEvidence, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED' }) } satisfies MusicActionExecution
+@@ -253,7 +252,17 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
+   // Full readable library, not the preference-analysis sample or UI cache.
+   const library = await music.getSearchableLibraryTracks()
+   const search = (query: string) => music.searchTracks(query, 50)
+-  if (request.intent === 'SEARCH') return { candidates: await resolveSearchCandidates({ library, search, query: request.query, target: request.target, excluded: request.excludeUris }), evidence: null }
++  if (request.intent === 'SEARCH') {
++    const candidates = await resolveSearchCandidates({ library, search, query: request.query, target: request.target, excluded: request.excludeUris })
++    const selected = candidates[0]
++    const source = selected?.catalogSource
++    const evidence: RecommendationEvidence | null = selected && (source === 'user_library' || source === 'spotify_search') ? {
++      method: source === 'user_library' ? 'LIBRARY_RANKING' : 'CATALOG_RANKING', source,
++      candidateCount: candidates.length, reasons: [source === 'user_library' ? '从用户曲库检索' : '从 Spotify 目录检索', '按本次目录查询匹配排序，选择首个可播放候选'],
++      missingFeatures: [], matchedFeatures: [],
++    } : null
++    return { candidates, evidence }
++  }
+   const target = request.conditions?.target
+   let candidates = eligibleTracks(library, request.excludeUris).filter((track) => matchesMusicTarget(track, target)).map((track): MusicTrack => ({ ...track, catalogSource: 'user_library' }))
+   // Only a concrete catalog entity can trigger Spotify Search. Open mood requests are ranking goals.
+diff --git a/apps/extension/src/companion/action-response.d.mts b/apps/extension/src/companion/action-response.d.mts
+index 1db0666..0df4bd3 100644
+--- a/apps/extension/src/companion/action-response.d.mts
++++ b/apps/extension/src/companion/action-response.d.mts
+@@ -3,4 +3,4 @@ import type { ActionOutcome, MusicTrack } from '@mori/domain'
+ type MusicRequest = { type: 'music_request'; intent: 'SEARCH' | 'RECOMMEND' }
+ type PlaybackControl = { type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS' }
+ export function completedActionResponse(action: MusicRequest | PlaybackControl, track: MusicTrack | null): string
+-export function failedActionResponse(action: MusicRequest | PlaybackControl, execution: { outcome: ActionOutcome }): string
++export function failedActionResponse(action: MusicRequest | PlaybackControl, execution: { outcome: ActionOutcome; selectedTrack?: MusicTrack | null }): string
+diff --git a/apps/extension/src/companion/action-response.mjs b/apps/extension/src/companion/action-response.mjs
+index 8b09a8f..7be2223 100644
+--- a/apps/extension/src/companion/action-response.mjs
++++ b/apps/extension/src/companion/action-response.mjs
+@@ -23,7 +23,7 @@ export function failedActionResponse(action, execution) {
+   if (execution.outcome === 'CANCELLED') return '好，这次先不动播放器。'
+   if (execution.outcome === 'TIMEOUT') {
+     if (action.type === 'playback_control') return '播放器这次没有及时确认，我先不说它已经完成了。'
+-    return '这次没有等到播放器确认，先以你现在看到的播放状态为准。'
++    return execution.selectedTrack ? `找到了《${execution.selectedTrack.title}》— ${execution.selectedTrack.artist}，但播放器还没有确认开始播放。` : '这次没有等到播放器确认，先以你现在看到的播放状态为准。'
+   }
+   if (action.type === 'music_request') return action.intent === 'SEARCH'
+     ? '这次没能完成搜索和播放，先不把当前这首算作搜索结果。'
+diff --git a/apps/extension/src/companion/companion-service.ts b/apps/extension/src/companion/companion-service.ts
+index 63ec242..62b49fa 100644
+--- a/apps/extension/src/companion/companion-service.ts
++++ b/apps/extension/src/companion/companion-service.ts
+@@ -93,6 +93,7 @@ export async function sendCompanionMessage(
+     ...(agentResult.conversationContext?.conversationState ?? conversationState),
+     lastUserMessage: value,
+     lastAssistantMessage: reply,
++    ...(moriMessage.musicAction?.type === 'music_request' && moriMessage.musicAction.selectedTrack ? { lastMusicSelection: moriMessage.musicAction } : {}),
+     ...(execution && agentResult.action ? { lastActionResult: {
+       actionId: agentResult.action.actionId ?? null,
+       tool: agentResult.action.type === 'playback_control' ? 'playback_control' : agentResult.action.intent === 'SEARCH' ? 'search_music' : 'recommend_music',
+@@ -180,7 +181,15 @@ async function requestAgentReply(
+             discussionTrack: compactTrack(message.discussionTrack),
+             ...(message.musicAction ? { musicAction: message.musicAction } : {}),
+           })),
+-        conversationFocus: compactTrack([...messages].reverse().find((message) => message.role === 'mori')?.discussionTrack),
++        // Late confirmation of Mori's chosen URI can advance playback focus, but a general
++        // playback change must not erase an explicitly discussed older song.
++        conversationFocus: compactTrack((() => {
++          const last = messages.findLast((message) => message.role === 'mori')
++          const selection = conversationState.lastMusicSelection
++          if (selection?.outcome === 'TIMEOUT' && selection.selectedTrack?.uri === playback.track?.uri && playback.isPlaying
++            && (!last?.discussionTrack || last.discussionTrack.uri === last.playbackTrack?.uri)) return playback.track
++          return last?.discussionTrack
++        })()),
+         conversationState,
+         // Moment remains user-created product data, never an Agent action. The Agent receives only
+         // short searchable summaries, not the complete stored track object.
+diff --git a/packages/domain/companion.ts b/packages/domain/companion.ts
+index 2152203..f0d32ae 100644
+--- a/packages/domain/companion.ts
++++ b/packages/domain/companion.ts
+@@ -83,6 +83,9 @@ export type ConversationState = {
+   unresolvedContext: string | null
+   /** Mori 明确提出、尚未被用户接受或拒绝的音乐建议。 */
+   pendingProposal: PendingMusicProposal | null
++  /** Previous selection scope, not permission for a new action. */
++  activeMusicRequest?: { intent: 'SEARCH' | 'RECOMMEND'; query: string; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions } | null
++  lastMusicSelection?: MusicActionSummary | null
+   musicFeedback?: MusicFeedback[]
+   lastActionResult?: LastActionResult | null
+   /** Assistant 音乐陈述被重新核实后撤回；原聊天保留，但不再作为后续事实。 */

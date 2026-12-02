@@ -158,8 +158,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
             // 继续复用可信候选导航队列，首项始终为实际选中的 URI。
             const navigationQueue = [track, ...available.filter((item) => item.uri !== track.uri)].slice(0, 50)
             await music.playUri(track.uri, undefined, track, navigationQueue)
-            await music.confirmPlayback(track.uri)
-            const observedPlayback = await music.observePlayback()
+            const observedPlayback = await music.confirmPlaybackObservation(track.uri)
             const valid = observedPlayback?.track?.uri === track.uri && observedPlayback.isPlaying
             if (valid) logInfo('conversation', 'agent_track_played', { ...identity, status: 'PLAYING', uri: observedPlayback.track?.uri, title: observedPlayback.track?.title, artist: observedPlayback.track?.artist })
             return { outcome: valid ? 'SUCCESS' : 'TIMEOUT', selectedTrack, observedPlayback, recommendationEvidence, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED' }) } satisfies MusicActionExecution
@@ -253,7 +252,17 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
   // Full readable library, not the preference-analysis sample or UI cache.
   const library = await music.getSearchableLibraryTracks()
   const search = (query: string) => music.searchTracks(query, 50)
-  if (request.intent === 'SEARCH') return { candidates: await resolveSearchCandidates({ library, search, query: request.query, target: request.target, excluded: request.excludeUris }), evidence: null }
+  if (request.intent === 'SEARCH') {
+    const candidates = await resolveSearchCandidates({ library, search, query: request.query, target: request.target, excluded: request.excludeUris })
+    const selected = candidates[0]
+    const source = selected?.catalogSource
+    const evidence: RecommendationEvidence | null = selected && (source === 'user_library' || source === 'spotify_search') ? {
+      method: source === 'user_library' ? 'LIBRARY_RANKING' : 'CATALOG_RANKING', source,
+      candidateCount: candidates.length, reasons: [source === 'user_library' ? '从用户曲库检索' : '从 Spotify 目录检索', '按本次目录查询匹配排序，选择首个可播放候选'],
+      missingFeatures: [], matchedFeatures: [],
+    } : null
+    return { candidates, evidence }
+  }
   const target = request.conditions?.target
   let candidates = eligibleTracks(library, request.excludeUris).filter((track) => matchesMusicTarget(track, target)).map((track): MusicTrack => ({ ...track, catalogSource: 'user_library' }))
   // Only a concrete catalog entity can trigger Spotify Search. Open mood requests are ranking goals.

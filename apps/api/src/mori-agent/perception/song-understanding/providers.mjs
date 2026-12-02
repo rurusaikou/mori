@@ -136,14 +136,14 @@ function createLyricsProvider(env, fetchImpl) {
   const endpoint = env.MORI_LYRICS_INSIGHT_ENDPOINT?.trim()
   if (!endpoint) return null
   return {
-    async get(track) {
+    async get(track, { timeoutMs = 12_000 } = {}) {
       // 这里只接收已经授权的“歌词洞察”服务。完整歌词不进入 Mori API、日志或缓存，
       // 避免 Song Agent 在长期数据中复制受版权保护的歌词正文。
       const response = await fetchImpl(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(env.MORI_LYRICS_INSIGHT_API_KEY ? { Authorization: `Bearer ${env.MORI_LYRICS_INSIGHT_API_KEY}` } : {}) },
         body: JSON.stringify({ isrc: track.isrc, title: track.title, artist: track.artist }),
-        signal: AbortSignal.timeout(12_000),
+        signal: AbortSignal.timeout(timeoutMs),
       })
       if (!response.ok) throw new Error(`Lyrics Insight 请求失败（${response.status}）`)
       const data = await response.json()
@@ -155,14 +155,14 @@ function createLyricsProvider(env, fetchImpl) {
 function createMusicBrainzProvider(env, fetchImpl) {
   if (env.MORI_MUSICBRAINZ_ENABLED?.trim().toLowerCase() !== 'true') return null
   return {
-    async get(track) {
+    async get(track, { timeoutMs = 12_000 } = {}) {
       if (!track.isrc) return null
       // ISRC 先定位 Recording，再保留其 Work 关系。V0.1 不把表演艺人误写为作词/作曲，
       // Contributor 需要后续继续查询 Work relationships 后才能进入 creation layer。
       const url = `https://musicbrainz.org/ws/2/isrc/${encodeURIComponent(track.isrc)}?inc=recordings+artist-credits+work-rels&fmt=json`
       const response = await fetchImpl(url, {
         headers: { 'User-Agent': env.MORI_MUSICBRAINZ_USER_AGENT?.trim() || 'Mori/0.1 (local-development)' },
-        signal: AbortSignal.timeout(12_000),
+        signal: AbortSignal.timeout(timeoutMs),
       })
       if (!response.ok) throw new Error(`MusicBrainz 请求失败（${response.status}）`)
       const data = await response.json()
@@ -184,10 +184,10 @@ function createLastFmProvider(env, fetchImpl) {
   const apiKey = env.LASTFM_API_KEY?.trim()
   if (!apiKey) return null
   return {
-    async get(track) {
+    async get(track, { timeoutMs = 12_000 } = {}) {
       const params = new URLSearchParams({ method: 'track.getInfo', api_key: apiKey, artist: track.artist, track: track.title, autocorrect: '1', format: 'json' })
       const url = `https://ws.audioscrobbler.com/2.0/?${params}`
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(12_000) })
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
       if (!response.ok) throw new Error(`Last.fm 请求失败（${response.status}）`)
       const data = await response.json()
       if (!data.track) return null

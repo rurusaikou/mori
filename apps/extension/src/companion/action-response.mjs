@@ -23,7 +23,7 @@ export function failedActionResponse(action, execution) {
   if (execution.outcome === 'CANCELLED') return '好，这次先不动播放器。'
   if (execution.outcome === 'TIMEOUT') {
     if (action.type === 'playback_control') return '播放器这次没有及时确认，我先不说它已经完成了。'
-    return '这次没有等到播放器确认，先以你现在看到的播放状态为准。'
+    return execution.selectedTrack ? `找到了《${execution.selectedTrack.title}》— ${execution.selectedTrack.artist}，但播放器还没有确认开始播放。` : '这次没有等到播放器确认，先以你现在看到的播放状态为准。'
   }
   if (action.type === 'music_request') return action.intent === 'SEARCH'
     ? '这次没能完成搜索和播放，先不把当前这首算作搜索结果。'

@@ -83,6 +83,9 @@ export type ConversationState = {
   unresolvedContext: string | null
   /** Mori 明确提出、尚未被用户接受或拒绝的音乐建议。 */
   pendingProposal: PendingMusicProposal | null
+  /** Previous selection scope, not permission for a new action. */
+  activeMusicRequest?: { intent: 'SEARCH' | 'RECOMMEND'; query: string; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions } | null
+  lastMusicSelection?: MusicActionSummary | null
   musicFeedback?: MusicFeedback[]
   lastActionResult?: LastActionResult | null
   /** Assistant 音乐陈述被重新核实后撤回；原聊天保留，但不再作为后续事实。 */

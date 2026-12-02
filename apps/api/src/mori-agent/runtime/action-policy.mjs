@@ -1,12 +1,36 @@
 import { normalizeTarget, normalizeConditions, recommendationSignals } from '../shared/music-request.mjs'
 /**
  * Unified 的动作策略只校验执行边界。Tool Call 的语义正确性由 Unified Agent 和
- * 真实模型评测负责；原文引句是可追溯证据，不等于独立的语义授权证明。
+ * 真实模型评测负责；当前原文由服务端绑定；兼容旧调用的显式引句仍校验，不等于独立的语义授权证明。
  */
 const MUSIC_TOOLS = new Set(['search_music', 'recommend_music', 'playback_control'])
 const COMMANDS = new Set(['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'])
 
 export function isMusicSideEffectTool(name) { return MUSIC_TOOLS.has(name) }
+
+/** A narrow safety veto, not a second intent classifier: explicit prohibitions cannot
+ * authorize the very action they forbid. Mixed/ambiguous turns are left to the Agent.
+ * Do not treat dislike ('不喜欢') or negation of an unrelated operation as a veto.
+ */
+export function explicitlyForbidsMusicAction(message, toolName, command = null) {
+  const normalized = String(message ?? '').normalize('NFKC').replaceAll(/\s+/gu, '')
+  const segments = normalized.split(/[，,。;；!！?？]|但是|不过|而是|改成|然后/u).filter(Boolean)
+  const negation = '(?:不要|别|不许|禁止|不准|千万别|先别|无需|不用|停止|取消)'
+  const musicOperation = '(?:暂停|停歌|停播|关音乐|继续播放|恢复播放|播放|放歌|播歌|选歌|推荐|下一首|上一首|切歌|切回|换歌|换一首|跳过|找歌|搜歌)'
+  const prohibited = segments.findIndex((part) => new RegExp(`${negation}(?:再|给我|帮我|现在|先|继续|随便){0,3}${musicOperation}`, 'u').test(part))
+  if (prohibited < 0) return false
+  // A later affirmative request can supersede an earlier prohibition. It still
+  // needs the normal Agent decision and runtime policy; this only removes a veto.
+  const positive = (part) => {
+    if (new RegExp(`${negation}(?:再|给我|帮我|现在|先|继续|随便){0,3}${musicOperation}`, 'u').test(part)) return false
+    if (toolName === 'playback_control') {
+      const verbs = { PAUSE: /暂停|停歌|停播/u, RESUME: /继续播放|恢复播放/u, NEXT: /下一首|切歌|换歌|换一首|跳过/u, PREVIOUS: /上一首|切回/u }
+      return (verbs[command] ?? /a^/u).test(part)
+    }
+    return /(?:放|播|听|选|推荐|换|切|找|搜)(?:一首|首歌|歌|音乐)|下一首/u.test(part)
+  }
+  return !segments.slice(prohibited + 1).some(positive)
+}
 
 export function validateMusicActionPolicy(call, state, { musicSearchMode = 'library', enabled = true } = {}) {
   const reject = (reason, code = 'INVALID_ACTION') => ({ status: 'REJECTED', code, reason })
@@ -15,16 +39,21 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   if (!args || typeof args !== 'object' || Array.isArray(args)) return reject('动作参数必须是 JSON 对象')
   const allowedKeys = call.name === 'playback_control'
     ? ['command', 'authorizationQuote']
-    : ['query', 'authorizationQuote', 'excludeCurrentTrack', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions'] : ['target'])]
+    : ['query', 'authorizationQuote', 'excludeCurrentTrack', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions', 'continueSelection'] : ['target'])]
   if (Object.keys(args).some((key) => !allowedKeys.includes(key))) return reject('动作参数包含未声明字段')
-  const quote = typeof args.authorizationQuote === 'string' ? args.authorizationQuote.trim() : ''
+  const quote = args.authorizationQuote === undefined ? state.userMessage?.trim() : typeof args.authorizationQuote === 'string' ? args.authorizationQuote.trim() : ''
   if (!quote || typeof state.userMessage !== 'string' || !state.userMessage.includes(quote)) {
     return reject('动作授权引句必须是本轮用户原文的连续片段', 'INVALID_EVIDENCE')
   }
   if (call.name !== 'playback_control' && (typeof args.query !== 'string' || typeof args.excludeCurrentTrack !== 'boolean')) return reject('音乐请求参数结构无效')
   if (call.name === 'search_music' && !args.query.trim()) return reject('搜索目标不能为空', 'MISSING_QUERY')
+  if (explicitlyForbidsMusicAction(state.userMessage, call.name, args.command)) {
+    return reject('用户明确禁止本轮音乐操作', 'ACTION_NEGATED')
+  }
   const source = args.authorizationSource ?? 'CURRENT_TURN'
   if (!['CURRENT_TURN', 'ACCEPTED_PROPOSAL'].includes(source)) return reject('授权来源无效')
+  if (args.continueSelection !== undefined && typeof args.continueSelection !== 'boolean') return reject('延续选歌范围参数无效')
+  if (args.continueSelection && source !== 'CURRENT_TURN') return reject('延续选歌范围与待确认提议不能同时使用')
   let query = typeof args.query === 'string' ? args.query.trim() : ''
   if (source === 'ACCEPTED_PROPOSAL') {
     const proposal = state.conversationState?.pendingProposal
@@ -50,12 +79,23 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   try {
     target = call.name === 'search_music' ? normalizeTarget(args.target) : null
     conditions = call.name === 'recommend_music' ? normalizeConditions(source === 'ACCEPTED_PROPOSAL' ? state.conversationState.pendingProposal.conditions : args.conditions) : null
+    if (call.name === 'recommend_music' && args.continueSelection) {
+      const previous = state.conversationState?.activeMusicRequest
+      if (previous && (previous.target || previous.conditions || previous.intent === 'RECOMMEND')) {
+        const previousTarget = previous.conditions?.target ?? previous.target
+        // A single recording/title is not a reusable selection range. Keep broader catalog and
+        // measured-feature constraints only. This never reuses a historical authorization.
+        const inheritedTarget = normalizeTarget({ artist: previousTarget?.artist, album: previousTarget?.album })
+        conditions = normalizeConditions({ target: inheritedTarget, features: previous.conditions?.features })
+        query = inheritedTarget ? [inheritedTarget.artist, inheritedTarget.album].filter(Boolean).join(' ') : previous.intent === 'RECOMMEND' && !previousTarget?.title ? previous.query : ''
+      }
+    }
   } catch (error) { return reject(error.message) }
   const signals = call.name === 'recommend_music' ? recommendationSignals(state) : { excluded: [], preferred: [] }
   const uri = playback?.currentTrack?.uri ?? state.currentTrack?.uri
   return {
     status: 'AUTHORIZED', source, evidence: quote,
-    parameters: { query, excludeUris: [...new Set([...(args.excludeCurrentTrack && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
+    parameters: { query, excludeUris: [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
   }
 }
 
@@ -63,6 +103,7 @@ export function rejectedMusicActionResponse(code) {
   if (code === 'PLAYBACK_UNAVAILABLE') return '这次不能播放，先确认一下 Spotify 的连接状态吧。'
   if (code === 'NO_CURRENT_TRACK') return '现在没有正在使用的歌曲，暂时不能控制播放。'
   if (code === 'PROPOSAL_EXPIRED') return '刚才的选歌建议已经失效了。你现在想听什么？'
+  if (code === 'ACTION_NEGATED') return '好的，不会执行你刚才禁止的音乐操作。'
   if (code === 'MISSING_QUERY') return '你想找哪首歌或哪位歌手？'
   return '这次没有发出音乐操作。你可以告诉我现在想怎么听。'
 }

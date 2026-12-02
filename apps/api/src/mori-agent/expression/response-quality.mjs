@@ -71,25 +71,13 @@ export function safeMusicFactFallback(issue, state, providerAvailability = null)
 }
 
 export function safeMusicFactResponse(response, issue, state, providerAvailability = null) {
-  if (issue?.type !== 'UNVERIFIED_MUSIC_ENTITY' && issue?.type !== 'UNVERIFIED_RELEASE_CLAIM' && issue?.type !== 'UNVERIFIED_PERFORMER_RELATION') {
-    return safeMusicFactFallback(issue, state, providerAvailability)
-  }
-  const titles = new Set((issue.titles ?? []).map(normalizeTitle))
-  const sentences = String(response ?? '').match(/[^。！？!?\n]+[。！？!?\n]?/gu) ?? []
-  const retained = sentences.filter((sentence) => {
-    if (issue.type === 'UNVERIFIED_MUSIC_ENTITY' && extractWorkTitles(sentence).some((title) => titles.has(normalizeTitle(title)))) return false
-    if (issue.type === 'UNVERIFIED_RELEASE_CLAIM' && hasMusicReleaseClaim(sentence)) return false
-    if (issue.type === 'UNVERIFIED_PERFORMER_RELATION' && /(?:演唱(?:了|过)?|演绎(?:了|过)?|唱了|唱过)/u.test(sentence) && hasUnverifiedPerformerClaim(sentence, state)) return false
-    return true
-  }).join('').trim()
-  if (retained && !musicFactIssue(retained, state)) return retained
+  // A sentence without a title may still refer to the unverified entity or claim playback.
+  // Do not expose dependent fragments as if the original reply were verified.
   return safeMusicFactFallback(issue, state, providerAvailability)
 }
 
-export function safeMusicCorrectionResponse(previousAssistant = '') {
-  const titles = [...new Set(extractWorkTitles(previousAssistant))]
-  if (titles.length > 1) return `你说得对，我刚才列的歌没有核实。你指的是《${titles[0]}》还是《${titles[1]}》？`
-  return '你说得对，我刚才列歌前没有核实，不该继续凭印象举例。'
+export function safeMusicCorrectionResponse() {
+  return '你说得对，我刚才没有核实那些音乐信息，不该继续凭印象补充。'
 }
 
 export function safePlaybackFallback(issue) {

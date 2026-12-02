@@ -29,7 +29,7 @@ export function createRuntimeTools(state, options, musicSearchMode, context = nu
     createGetMusicContextTool(context),
     createPlaybackControlTool(),
   ]
-  if (options.songUnderstandingAgent || options.musicKnowledgeLookup) tools.push(createGetTrackInsightTool(context, options.songUnderstandingAgent, options.musicKnowledgeLookup))
+  if (options.songUnderstandingAgent || options.musicKnowledgeLookup) tools.push(createGetTrackInsightTool(context, options.songUnderstandingAgent, options.musicKnowledgeLookup, { readSongEvidence: options.readSongEvidence === true }))
   // 正式音乐 Tool 只返回待 Extension 执行的请求。OAuth 与完整曲库不进入 Agent API。
   if (musicSearchMode === 'library') {
     tools.push(createSearchMusicTool('delegate'))
@@ -146,11 +146,12 @@ export function clientAction(toolResult, toolName) {
 
 export function safeToolResponse(toolResult, modelResponse) {
   const knowledge = toolResult?.knowledge
+  if (toolResult?.available === false && toolResult.reason) return '这部分音乐资料暂时没有可靠依据，我先不乱说。'
   // 非成功知识结果的事实强度由代码决定。模型仍可自然承认错误或承接用户，但不能把
   // “当前来源未找到/不可用”改写成“确定不存在”或继续补造资料。
-  if (knowledge && knowledge.outcome !== 'found') {
+  if (knowledge && (knowledge.outcome !== 'found' || knowledge.requestedFact?.supported === false)) {
     const constraint = knowledge.responseConstraint?.trim()
-    return constraint || modelResponse
+    return constraint || '这部分音乐资料暂时没有可靠依据，我先不乱说。'
   }
   // 音乐请求的真实结果要等 Extension 执行后才能确定；服务端不能提前声称找到或播放。
   if (toolResult?.status === 'PENDING' && ['search_music', 'recommend_music'].includes(toolResult?.operation)) {

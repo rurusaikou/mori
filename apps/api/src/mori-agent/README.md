@@ -103,10 +103,20 @@ Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写�
 
 ## MC-025：Unified 动作边界与真实音乐结果（实施版）
 
-- Unified 中第一轮 Conversation Model 是唯一的语义决策者；`runtime/action-policy.mjs` 只校验 Tool、参数、当前轮原文 Evidence、待确认提议与播放前置条件。错误或陈旧的 `authorizationQuote` 会拒绝动作，Runtime 不替模型修复后继续执行。拒绝的副作用不再进入自由收尾模型；Evidence 不是独立的语义授权证明。
+- Unified 中第一轮 Conversation Model 是唯一的语义决策者；`runtime/action-policy.mjs` 只校验 Tool、参数、当前轮原文 Evidence、待确认提议与播放前置条件。Unified 音乐动作的 Tool Schema 不再要求模型复制 `authorizationQuote`，Policy 从当前真实用户原文绑定证据；兼容调用若仍提交显式引句，则错误或陈旧引句仍被拒绝。拒绝的副作用不再进入自由收尾模型；Evidence 不是独立的语义授权证明。
 - 正式 API 签发独立 `actionId`、一次性结果 token、关联 `runId/exchangeId`、执行截止和回写有效期。Extension 回写 `lifecycle=FINISHED` 与业务 `outcome`，分离 `selectedTrack` 和 `observedPlayback`；HTTP 200 或流程结束不意味着歌曲已经播放。校验与相关测试见 `routes/action-result-contract.mjs`。当前 pending 注册表在 API 内存中，重启恢复及跨客户端操作竞争仍未解决。
 - `shared/music-request.mjs` 定义结构化目录目标、推荐条件、歌曲反馈与依据。`search_music` 在完整可读取个人曲库中匹配歌曲、歌手、专辑、版本，排除拒绝 URI 后再进行 Spotify 目录搜索兜底。简繁字转换使用通用字符映射，不为某位歌手硬编码；不保证所有别名或译名命中。
 - `recommend_music` 的情景/期望特征与目录实体分离；Extension 按已有曲库、明确反馈、缓存歌曲特征与真实画像排序。`POST /music-features` 只读已有 MeloData 缓存，不现场调用第三方分析。缺少特征时不虚构实际节奏或情绪，并将缺失信息作为推荐依据的一部分。
 - 推荐执行依据及业务结果以 `musicAction` 随 assistant 消息进入后续 Context；历史音乐事实位于独立 system 上下文，不再拼接进用户原话。Unified 的文本增量实时进入视觉层，Tool 路由或事实修正用 `reset` 撤回临时内容。模型必须交付 `DIRECT_RESPONSE` 或 `TOOL_DECISION`；Transport 保留 Provider 的完成状态。首次未产生任何 Tool Call 的空决策或不完整决策才允许使用精简上下文重试一次，已经出现 Tool Call 时绝不重试或执行该不完整结果。
 - Unified 主链另输出七个可读诊断阶段：用户输入、意图识别、可复核决策依据、Agent 决策、Tool 调用、Tool 结果和最终结果。“决策依据”只记录输入状态与模型实际输出，不记录或猜测模型隐藏思维过程。
 - `record_music_feedback` 记录明确关联歌曲的 LIKE/DISLIKE/SKIP；短期反馈与长期反馈分离，跨日本地保留有限的明确长期反馈，复用相关 confirmed Memory。个人曲库属于当前账号可读数据，不等价于用户明确喜欢每首歌。播放器和真实模型联调仍需要在本地完成。
+
+## Unified v1.4：2026-12-02 多轮播放与知识闭环修订
+
+- **问题与根因**：真实对话中播放确认超时后仍沿用旧失败文案；无选歌依据时编造用户偏好；换歌重复读取 Context，且授权引句复制错误造成拒绝；未验证作品删句后残留无依据描述。
+- **主链**：`runtime/unified-runtime.mjs` 使用 `expression/prompts.mjs` 的 Unified Prompt；不再暴露重复读取的 `get_music_context`，但保留旧 Runtime 的回退实现。普通对话和动作规划仍为一次模型决策（已有空决策重试例外）；显式知识读取最多另一次对话模型调用。Unified 的 `get_track_insight` 直接读取歌曲证据，不再调用内部分析模型；各已配置歌曲证据源的请求预算为 3 秒，旧 Runtime 仍保留分析接口。
+- **上下文**：`activeMusicRequest` 保存上次选歌条件，不是新的授权；`recommend_music.continueSelection` 由本轮模型明确选择，Policy 复用已有歌手/专辑/特征范围，排除当前 URI，不继承单曲标题和版本。`lastMusicSelection` 保存真实选中结果及依据，避免 12 条历史窗口丢失。当前播放和历史超时并存，不把超时升级为成功或臆断操作来源。
+- **执行**：`recommendationEvidence` 兼容字段现同时支持 SEARCH 和 RECOMMEND 的真实排序依据。Extension 使用确认目标 URI 的实际 SDK/Web API 观察作为动作结果，避免确认成功后再次读取到陈旧状态；未确认时不重复播放，不声称成功。
+- **知识/事实**：外部知识源仍需显式配置并授权（见 API README）。无法核实的回复整体降级，不保留有潜在依赖的句子；读取成功但所问事实不受支持时也使用来源限制。轻量检查不是完备语义验证器。
+- **验证**：离线回归覆盖证据绑定、范围继承、超时与新播放并存、选歌依据回写、证据读取无内部 LLM、全段降级。真实模型新增歌手范围、换歌和超时追问评测。当前补丁环境无法安装项目依赖，完整 Runtime/构建、真实模型、Spotify 及 Provider 联调仍需在项目环境完成。
+- **遗留**：不自动改变数据使用权限，不新建知识库或 Agent；旧 Runtime 尚有人工回退及测试依赖，暂不删除。模型意图准确率、未授权误操作率、延迟和任意自然语言事实的准确性不能由这些确定性测试保证。

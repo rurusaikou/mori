@@ -51,3 +51,22 @@ test('rejected response is not an execution promise', () => {
   assert.match(rejectedMusicActionResponse('INVALID_EVIDENCE'), /没有发出音乐操作/)
   assert.match(rejectedMusicActionResponse('PLAYBACK_UNAVAILABLE'), /不能播放/)
 })
+
+test('new tool schema binds current evidence without requiring the model to copy the user message', () => {
+  const call = { name: 'recommend_music', arguments: { query: '', excludeCurrentTrack: false, continueSelection: true, authorizationSource: 'CURRENT_TURN', conditions: null } }
+  const input = { ...state, userMessage: '再来一首吧', conversationState: { activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲', title: '歌曲甲' } } } }
+  const result = validateMusicActionPolicy(call, input)
+  assert.equal(result.status, 'AUTHORIZED')
+  assert.equal(result.evidence, input.userMessage)
+  assert.equal(result.parameters.conditions.target.artist, '歌手甲')
+  assert.equal(result.parameters.conditions.target.title, null)
+  assert.deepEqual(result.parameters.excludeUris, ['spotify:track:a'])
+  assert.equal(validateMusicActionPolicy(call, { ...input, userMessage: '' }).code, 'INVALID_EVIDENCE')
+  assert.equal(validateMusicActionPolicy({ ...call, arguments: { ...call.arguments, authorizationSource: 'ACCEPTED_PROPOSAL' } }, input).status, 'REJECTED')
+})
+
+test('new selection replaces the previous artist range rather than inheriting it', () => {
+  const call = { name: 'recommend_music', arguments: { query: '歌手乙', excludeCurrentTrack: true, continueSelection: false, conditions: { target: { artist: '歌手乙' } } } }
+  const result = validateMusicActionPolicy(call, { ...state, conversationState: { activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲' } } } })
+  assert.equal(result.parameters.conditions.target.artist, '歌手乙')
+})

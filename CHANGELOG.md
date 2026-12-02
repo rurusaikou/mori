@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-02 — Unified v1.4 regression fixes (cumulative patch)
+
+- Action Policy：对用户明确禁止的音乐操作执行确定性拒绝（`ACTION_NEGATED`），即使 Unified Agent 错选副作用 Tool 也不执行；允许用户在后续分句明确更改请求。此保护是保守的拒绝边界，而不是完整语义授权证明。
+- Unified Runtime：正常换歌不再自动写入 `SKIP` 反馈；用户明确的 LIKE/DISLIKE/SKIP 仍通过 `record_music_feedback` 记录，排除当前 URI 仍然生效。
+- Context：明确标注当前歌曲的操作归属未确认，不从曲目 URI 与历史 Action 的匹配推断播放因果关系。
+- Extension MusicController：为播放请求加入本地 generation，阻止旧定时器/旧异步 provider 读取覆盖较新的播放目标；确认过程对被后续请求替代的操作拒绝确认。SDK 事件缺乏动作 ID 时，同 URI 的迟到事件仍无法严格区分。
+- 测试：补充否定表达、正常切歌不等于负面评价、不同播放请求隔离和旧 provider 异步读取的回归覆盖。实时 LLM、Spotify 账号联调和完整构建尚未验证。
+
 ## 2026-11-11 — Draggable playback progress
 
 - Mini Player 与完整播放器的进度条支持鼠标、触控板、触屏和键盘调整播放位置。

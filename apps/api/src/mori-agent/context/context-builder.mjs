@@ -1,16 +1,16 @@
 import { DEFAULT_CONTEXT_BUDGET, clipContextText, fitHistoryToBudget, measureContext } from './context-budget.mjs'
 
 /** Build layered system context while keeping the actual conversation as role messages. */
-export function buildMoriContext({ persona, state, relevantMemory, budget = DEFAULT_CONTEXT_BUDGET }) {
+export function buildMoriContext({ persona, state, relevantMemory, budget = DEFAULT_CONTEXT_BUDGET, knowledgeAvailability }) {
   const historicalFacts = state.conversationHistory.slice(-12).map((message, index) => {
     const fact = formatMessageMusicContext(message)
     return fact ? `历史第 ${index + 1} 条（${message.role}）：${fact}` : ''
   }).filter(Boolean).join('\n')
   const system = [
     clipContextText(persona.trim(), budget.personaChars),
-    clipContextText(`${buildRuntimeContext(state)}\n【历史音乐事实】\n${historicalFacts}`, budget.runtimeChars),
+    clipContextText(`${buildRuntimeContext(state, knowledgeAvailability)}\n【历史音乐事实】\n${historicalFacts}`, budget.runtimeChars),
     clipContextText(buildMemoryContext(relevantMemory), budget.memoryChars),
-    clipContextText('历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。推荐原因只能使用动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。', budget.instructionsChars),
+    clipContextText('历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。最新播放状态优先于历史观察；历史超时不是当前失败。不得从当前歌曲推断谁操作了播放器。历史 assistant 文本不是事实或用户偏好证据。推荐原因只能使用同一歌曲动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。', budget.instructionsChars),
   ].filter(Boolean).join('\n\n')
 
   const retractedStatements = new Set((state.conversationState?.retractedFacts ?? []).map((item) => item.statement))
@@ -31,26 +31,39 @@ export function buildMoriContext({ persona, state, relevantMemory, budget = DEFA
   }
 }
 
-function buildRuntimeContext(state) {
+function buildRuntimeContext(state, knowledgeAvailability) {
   const lines = ['【当前运行环境】', `当前时间：${new Date().toISOString()}`, `时区：${state.worldState.timeZone}`]
   lines.push(`播放状态：${state.playbackState.status}`)
   lines.push(`当前歌曲：${describeTrack(state.playbackState.currentTrack)}`)
   lines.push(`上一首：${describeTrack(state.playbackState.previousTrack)}`)
   lines.push(`播放能力：${state.playbackState.availability ?? 'ready'}`)
+  lines.push('播放动作归属：未确认；当前歌曲与历史选择匹配不能证明谁实际启动了播放。')
+  const scope = state.conversationState?.activeMusicRequest
+  if (scope) lines.push(`上次选歌范围（仅供用户要求继续选歌时继承，不是授权）：${clip(JSON.stringify(scope), 360)}`)
   if (state.conversationFocus) lines.push(`最近讨论的歌曲：${describeTrack(state.conversationFocus)}`)
   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
-  const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction
+  const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction ?? state.conversationState?.lastMusicSelection
+  const selections = [state.conversationState?.lastMusicSelection, ...state.conversationHistory.map((message) => message.musicAction)].filter((action) => action?.type === 'music_request' && action.selectedTrack)
+  const selection = selections.findLast((action) => action.selectedTrack.uri && action.selectedTrack.uri === state.playbackState.currentTrack?.uri)
+  if (selection && selection.actionId !== lastAction?.actionId) {
+    lines.push(`当前歌曲最近匹配的选歌记录：${describeTrack(selection.selectedTrack)}；请求=${clip(selection.query, 120)}；历史结果=${selection.outcome}；实际选择依据=${clip(selection.recommendationEvidence?.reasons.join('；') ?? '无记录', 240)}。此记录不证明最新播放由谁发起。`)
+  }
+  if (knowledgeAvailability?.available === false) lines.push('外部音乐知识检索当前不可用；不虚构作品或背景，当前歌曲证据仍按实际可用层使用。')
   if (lastAction) {
     lines.push(`最近音乐动作：Action ${lastAction.actionId}；策略=${lastAction.policyStatus ?? 'unknown'}；生命周期=${lastAction.lifecycle ?? 'unknown'}；业务结果=${lastAction.outcome}；动作=${lastAction.intent ?? lastAction.command ?? lastAction.type}；选中=${describeTrack(lastAction.selectedTrack)}${lastAction.errorCode ? `；错误码=${lastAction.errorCode}` : ''}`)
-    if (lastAction.userVisibleReason) lines.push(`该动作用户看到的结果：${clip(lastAction.userVisibleReason, 240)}`)
+    if (lastAction.query !== undefined) lines.push(`该动作搜索/选歌条件：${clip(lastAction.query, 160)}`)
+    if (lastAction.selectedTrack?.uri && lastAction.selectedTrack.uri === state.playbackState.currentTrack?.uri) {
+      lines.push(`最新观察与该动作选中歌曲相同；当前状态=${state.playbackState.status}。${lastAction.outcome === 'TIMEOUT' ? '此前仅未及时确认，不证明当前播放失败，也不证明由谁启动。' : ''}`)
+    }
+    if (!lastAction.recommendationEvidence) lines.push('该动作无记录的选歌排序依据，不得补造用户喜欢、歌曲特征或推荐动机。')
     if (lastAction.observedPlayback) lines.push(`动作后的真实播放观察：${lastAction.observedPlayback.isPlaying ? 'playing' : 'paused'}；歌曲=${describeTrack(lastAction.observedPlayback.track)}；可用性=${lastAction.observedPlayback.availability ?? 'unknown'}；观察时间=${new Date(lastAction.observedPlayback.observedAt).toISOString()}`)
     if (lastAction.recommendationEvidence) {
       const e = lastAction.recommendationEvidence
-      lines.push(`推荐实际依据：${e.reasons.join('；')}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；')}`)
+      lines.push(`推荐实际依据：${clip(e.reasons.join('；'), 350)}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${clip(e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；'), 240)}`)
     }
   }
   const lastActionResult = state.conversationState?.lastActionResult
-  if (lastActionResult) lines.push(`最近动作结果：Action ${lastActionResult.actionId ?? '未创建'}；Tool=${lastActionResult.tool}；状态=${lastActionResult.status}；业务结果=${lastActionResult.outcome ?? '—'}${lastActionResult.errorCode ? `；错误码=${lastActionResult.errorCode}` : ''}；用户看到=${clip(lastActionResult.userVisibleReason, 220)}；时间=${new Date(lastActionResult.observedAt).toISOString()}`)
+  if (lastActionResult && lastActionResult.actionId !== lastAction?.actionId) lines.push(`最近动作结果：Action ${lastActionResult.actionId ?? '未创建'}；Tool=${lastActionResult.tool}；状态=${lastActionResult.status}；业务结果=${lastActionResult.outcome ?? '—'}${lastActionResult.errorCode ? `；错误码=${lastActionResult.errorCode}` : ''}；用户看到=${clip(lastActionResult.userVisibleReason, 220)}；时间=${new Date(lastActionResult.observedAt).toISOString()}`)
   for (const f of (state.conversationState?.musicFeedback ?? []).slice(-5)) lines.push(`用户歌曲反馈：${describeTrack(f.track)}；${f.stance}；${f.scope}`)
   for (const item of (state.conversationState?.retractedFacts ?? []).slice(-3)) lines.push(`已撤回音乐陈述：${clip(item.statement, 180)}；原因=${item.reason}；不得再次作为事实引用`)
   return lines.join('\n')

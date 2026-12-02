@@ -95,3 +95,11 @@ test('lyrics provider sends track identity and keeps only the provider result', 
 test('rejects contradictory availability and missingLayers', () => {
   assert.throws(() => validateSongInsight({ ...completeInsight, missingLayers: ['sound', 'lyrics', 'creation', 'reception'] }), /矛盾/)
 })
+
+test('unified evidence read supplies observed data without calling the song-analysis model', async () => {
+  const agent = createSongUnderstandingAgent({ llm: async () => { throw new Error('must not call LLM') }, resolveFeatures: () => ({ bpm: 123 }), providers: { credits: { async get(track, options) { assert.equal(options.timeoutMs, 3000); return { recordingTitle: track.title } } } } })
+  const result = await agent.readEvidence({ title: '歌曲', artist: '歌手', isrc: 'TEST' })
+  assert.equal(result.soundEvidence.bpm, 123)
+  assert.equal(result.creditsEvidence.recordingTitle, '歌曲')
+  assert.equal(result.licensedLyricsInsight, null)
+})

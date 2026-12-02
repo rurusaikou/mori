@@ -93,6 +93,7 @@ export async function sendCompanionMessage(
     ...(agentResult.conversationContext?.conversationState ?? conversationState),
     lastUserMessage: value,
     lastAssistantMessage: reply,
+    ...(moriMessage.musicAction?.type === 'music_request' && moriMessage.musicAction.selectedTrack ? { lastMusicSelection: moriMessage.musicAction } : {}),
     ...(execution && agentResult.action ? { lastActionResult: {
       actionId: agentResult.action.actionId ?? null,
       tool: agentResult.action.type === 'playback_control' ? 'playback_control' : agentResult.action.intent === 'SEARCH' ? 'search_music' : 'recommend_music',
@@ -180,7 +181,15 @@ async function requestAgentReply(
             discussionTrack: compactTrack(message.discussionTrack),
             ...(message.musicAction ? { musicAction: message.musicAction } : {}),
           })),
-        conversationFocus: compactTrack([...messages].reverse().find((message) => message.role === 'mori')?.discussionTrack),
+        // Late confirmation of Mori's chosen URI can advance playback focus, but a general
+        // playback change must not erase an explicitly discussed older song.
+        conversationFocus: compactTrack((() => {
+          const last = messages.findLast((message) => message.role === 'mori')
+          const selection = conversationState.lastMusicSelection
+          if (selection?.outcome === 'TIMEOUT' && selection.selectedTrack?.uri === playback.track?.uri && playback.isPlaying
+            && (!last?.discussionTrack || last.discussionTrack.uri === last.playbackTrack?.uri)) return playback.track
+          return last?.discussionTrack
+        })()),
         conversationState,
         // Moment remains user-created product data, never an Agent action. The Agent receives only
         // short searchable summaries, not the complete stored track object.

@@ -4,6 +4,10 @@ import { createTrackInsightRepository } from './insight-repository.mjs'
 
 export function createSongUnderstandingAgent({ llm, resolveFeatures, providers = {}, repository = createTrackInsightRepository(), logInfo = () => {}, logError = () => {} }) {
   return {
+    async readEvidence(track) {
+      const normalized = normalizeTrack(track)
+      return { track: normalized, ...await collectEvidence(normalized, resolveFeatures, providers, logError, 3_000) }
+    },
     async analyze(track) {
       const normalized = normalizeTrack(track)
       // ISRC 标识具体 Recording，优先级高于 Spotify URI；同一录音在不同 Spotify
@@ -30,11 +34,11 @@ export function createSongUnderstandingAgent({ llm, resolveFeatures, providers =
   }
 }
 
-async function collectEvidence(track, resolveFeatures, providers, logError) {
+async function collectEvidence(track, resolveFeatures, providers, logError, timeoutMs = 12_000) {
   const soundEvidence = track.isrc ? resolveFeatures?.(track.isrc) ?? null : null
   const safeGet = async (name, provider) => {
     if (!provider) return null
-    try { return await provider.get(track) }
+    try { return await provider.get(track, { timeoutMs }) }
     catch (error) { logError('song_understanding', 'provider_failed', error, { provider: name, title: track.title }); return null }
   }
   // 各 Provider 彼此独立并行；单源超时只影响对应层，避免歌词服务拖垮整次对话。

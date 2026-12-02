@@ -52,3 +52,10 @@ test('v2 lifecycle and execution deadline are validated independently from token
   assert.ok(validate({ ...v2, settledAt: 32_000 }, { ...pending, action: { ...pending.action, executeBefore: 1500 } }))
   assert.equal(validate({ ...v2, outcome: 'TIMEOUT', lifecycle: 'TIMED_OUT', settledAt: 1600 }, { ...pending, action: { ...pending.action, executeBefore: 1500 } }), null)
 })
+
+test('search selection may return actual ranking evidence but control may not', () => {
+  const result = { ...noMatch, outcome: 'SUCCESS', status: 'COMPLETED', selectedTrack: b, observedPlayback: { ...observed, track: b }, recommendationEvidence: { method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 1, reasons: ['按目录匹配排序'], missingFeatures: [], matchedFeatures: [] } }
+  assert.equal(validate(result), null)
+  assert.ok(validate(result, { ...pending, action: { actionId: 'action', type: 'playback_control', command: 'NEXT' } }))
+  assert.ok(validate({ ...result, recommendationEvidence: { ...result.recommendationEvidence, candidateCount: 0 } }))
+})

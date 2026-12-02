@@ -15,6 +15,8 @@ export function createAgentState(input) {
   const conversationHistory = Array.isArray(input.conversationHistory) ? input.conversationHistory.map(conversationItem) : []
   const conversationFocus = optionalTrack(input.conversationFocus)
   const conversationState = normalizeConversationState(input.conversationState, EMPTY_CONVERSATION_STATE)
+  const lastMusicSelection = normalizeMusicAction(input.conversationState?.lastMusicSelection)
+  if (lastMusicSelection?.type === 'music_request' && lastMusicSelection.selectedTrack) conversationState.lastMusicSelection = lastMusicSelection
   const fakeMemory = Array.isArray(input.fakeMemory) ? input.fakeMemory.map(memoryItem) : []
   const timeZone = typeof input.timeZone === 'string' && input.timeZone.trim() ? input.timeZone.trim() : 'UTC'
   const playbackState = normalizePlaybackState(input.playbackState, currentTrack)

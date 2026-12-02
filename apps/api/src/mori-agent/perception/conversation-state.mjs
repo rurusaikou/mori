@@ -1,4 +1,4 @@
-import { normalizeConditions, normalizeFeedback } from '../shared/music-request.mjs'
+import { normalizeConditions, normalizeFeedback, normalizeTarget } from '../shared/music-request.mjs'
 export const EMPTY_CONVERSATION_STATE = Object.freeze({
   activeTopic: null,
   entities: [],
@@ -23,6 +23,7 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     lastAssistantMessage: optionalText(value.lastAssistantMessage, 500) ?? fallback.lastAssistantMessage,
     unresolvedContext: value.unresolvedContext === null ? null : optionalText(value.unresolvedContext, 240) ?? fallback.unresolvedContext,
     lastActionResult: normalizeLastActionResult(value.lastActionResult, fallback.lastActionResult ?? null),
+    activeMusicRequest: normalizeActiveMusicRequest(value.activeMusicRequest ?? fallback.activeMusicRequest),
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
     ...(Array.isArray(value.retractedFacts ?? fallback.retractedFacts) ? { retractedFacts: normalizeRetractedFacts(value.retractedFacts ?? fallback.retractedFacts) } : {}),
@@ -104,4 +105,14 @@ function normalizeFacts(value, fallback) {
 
 function optionalText(value, maxLength) {
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, maxLength) : null
+}
+
+// A selection scope is continuity context, never permission to execute a later action.
+function normalizeActiveMusicRequest(value) {
+  if (!value || !['SEARCH', 'RECOMMEND'].includes(value.intent) || typeof value.query !== 'string') return null
+  try {
+    const target = normalizeTarget(value.target)
+    const conditions = normalizeConditions(value.conditions)
+    return { intent: value.intent, query: value.query.slice(0, 500), ...(target ? { target } : {}), ...(conditions ? { conditions } : {}) }
+  } catch { return null }
 }

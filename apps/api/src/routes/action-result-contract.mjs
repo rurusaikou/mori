@@ -51,7 +51,7 @@ export function validateActionResult(input, pending, now = Date.now()) {
   if (observed && input.observedBefore && observed.observedAt < input.observedBefore.observedAt) return 'Playback observations out of order'
   if (observed && (observed.observedAt > now + 30_000 || (pending.issuedAt && observed.observedAt < pending.issuedAt - 30_000))) return 'Playback observation outside action window'
   const action = pending.action
-  if (input.recommendationEvidence != null && (action.type !== 'music_request' || action.intent !== 'RECOMMEND' || !input.selectedTrack || !normalizeRecommendationEvidence(input.recommendationEvidence))) return 'Invalid recommendation evidence'
+  if (input.recommendationEvidence != null && (action.type !== 'music_request' || !input.selectedTrack || !normalizeRecommendationEvidence(input.recommendationEvidence))) return 'Invalid recommendation evidence'
   if (action.type === 'playback_control') {
     if (input.selectedTrack !== null || input.outcome === 'NO_MATCH') return 'Invalid control outcome'
     if (input.outcome === 'SUCCESS') {

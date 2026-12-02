@@ -17,6 +17,11 @@ export class MusicController {
   #state: PlaybackState = { ...INITIAL_PLAYBACK_STATE }
   #loggedTrackUri: string | null = null
   #pendingTrackUri: string | null = null
+  // Local operation generation prevents delayed reads/timers from an earlier request
+  // overwriting a newer request (including two successive requests for the same URI).
+  #playRequestVersion = 0
+  #playRequestStartedAt = 0
+  #lastHostObservation: { track: MusicTrack | null; isPlaying: boolean; availability: PlaybackState['availability']; observedAt: number } | null = null
   #navigationQueue: MusicTrack[] = []
   #navigationTask: Promise<void> = Promise.resolve()
 
@@ -137,16 +142,21 @@ export class MusicController {
   searchTracks(query: string, limit = 10) { return this.provider.searchTracks(query, limit) }
 
   async playUri(uri: string, contextUri?: string, targetTrack?: MusicTrack, navigationQueue?: MusicTrack[]) {
+    const requestVersion = ++this.#playRequestVersion
+    this.#playRequestStartedAt = Date.now()
     const previous = this.state
     const previousNavigationQueue = this.#navigationQueue
     // Saved Tracks has no Spotify context URI. Keep its navigation list in the controller while
     // still submitting one exact URI to Spotify, preserving both selection accuracy and controls.
     this.#navigationQueue = navigationQueue?.length ? navigationQueue : []
     await extensionStorage.setNavigationQueue(this.#navigationQueue)
+    if (requestVersion !== this.#playRequestVersion) return
+    this.#lastHostObservation = null
     this.#pendingTrackUri = uri
     // Reflect the user's target immediately. Spotify may emit a paused snapshot of the previous
     // song while transferring devices; handleHostEvent ignores that stale snapshot below.
     if (targetTrack) await this.update({ track: targetTrack, progressMs: 0, durationMs: targetTrack.durationMs, isPlaying: false, error: null })
+    if (requestVersion !== this.#playRequestVersion) return
     try {
       // Saved Tracks 没有 Spotify context。把从选中歌曲开始的剩余队列交给 Spotify，
       // 让歌曲自然结束后由原生播放器续播；不能传原始完整数组，否则 Spotify 会从
@@ -158,14 +168,16 @@ export class MusicController {
       await this.provider.playUri(uri, contextUri, nativeQueueUris)
       // Web API 2xx 只代表 Spotify 接受命令，不代表目标设备已经开始播放。保持 pending，
       // 等 SDK 事件或 provider 轮询确认后才把 isPlaying 设为 true。
-      await this.update({ ...(targetTrack ? { track: targetTrack, durationMs: targetTrack.durationMs } : {}), progressMs: 0, isPlaying: false, availability: 'ready', error: null })
-      setTimeout(() => void this.refreshFromProvider(), 500)
+      if (requestVersion === this.#playRequestVersion && this.#pendingTrackUri === uri) await this.update({ ...(targetTrack ? { track: targetTrack, durationMs: targetTrack.durationMs } : {}), progressMs: 0, isPlaying: false, availability: 'ready', error: null })
+      setTimeout(() => { if (requestVersion === this.#playRequestVersion) void this.refreshFromProvider() }, 500)
       setTimeout(() => {
-        if (this.#pendingTrackUri !== uri) return
+        if (requestVersion !== this.#playRequestVersion || this.#pendingTrackUri !== uri) return
         this.#pendingTrackUri = null
         void this.refreshFromProvider()
       }, 5_000)
     } catch (error) {
+      // A superseded request may fail after a newer request succeeded; do not undo it.
+      if (requestVersion !== this.#playRequestVersion) throw error
       this.#pendingTrackUri = null
       this.#navigationQueue = previousNavigationQueue
       await extensionStorage.setNavigationQueue(previousNavigationQueue)
@@ -185,24 +197,36 @@ export class MusicController {
     } catch { return null }
   }
 
-  async confirmPlayback(uri: string, timeoutMs = 6_000) {
+  /** Return the actual confirming observation, not a second potentially stale provider read. */
+  async confirmPlaybackObservation(uri: string, timeoutMs = 6_000) {
+    const requestVersion = this.#playRequestVersion
+    const startedAt = this.#playRequestStartedAt
     const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      if (this.#state.track?.uri === uri && this.#state.isPlaying) return true
+    let last: Awaited<ReturnType<MusicController['observePlayback']>> = null
+    const hostMatch = () => requestVersion === this.#playRequestVersion
+      && this.#lastHostObservation?.observedAt >= startedAt
+      && this.#lastHostObservation?.track?.uri === uri && this.#lastHostObservation.isPlaying
+      ? this.#lastHostObservation : null
+    do {
+      if (requestVersion !== this.#playRequestVersion) return null
+      const host = hostMatch()
+      if (host) return host
       try {
         const state = await this.provider.getPlaybackState()
+        const observed = { track: state.track, isPlaying: state.isPlaying, availability: state.availability, observedAt: Date.now() }
+        if (requestVersion !== this.#playRequestVersion) return null
+        const duringRead = hostMatch()
+        if (duringRead) return duringRead
+        last = observed
         if (state.track?.uri === uri && state.isPlaying) {
           this.#pendingTrackUri = null
           await this.replace(state)
-          return true
+          return observed
         }
-      }
-      catch {
-        // SDK 事件仍可能完成确认；短暂的 Web API 读取失败不立即判定播放失败。
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400))
-    }
-    return this.#state.track?.uri === uri && this.#state.isPlaying
+      } catch { /* SDK can still confirm while Web API is temporarily unavailable. */ }
+      if (Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 400))
+    } while (Date.now() < deadline)
+    return requestVersion === this.#playRequestVersion ? hostMatch() ?? last : null
   }
 
   async confirmPlaying(expected: boolean, timeoutMs = 6_000) {
@@ -249,6 +273,7 @@ export class MusicController {
       artwork: event.track.album?.images?.[0]?.url,
       durationMs: event.duration,
     } : null
+    this.#lastHostObservation = { track, isPlaying: !event.paused, availability: 'ready', observedAt: Date.now() }
     if (track?.uri === this.#pendingTrackUri) this.#pendingTrackUri = null
     return this.update({ availability: 'ready', isPlaying: !event.paused, track, progressMs: event.position, durationMs: event.duration, error: null })
   }
@@ -310,8 +335,12 @@ export class MusicController {
   }
 
   private async refreshFromProvider() {
+    const requestVersion = this.#playRequestVersion
     try {
+      const hostBeforeRead = this.#lastHostObservation
       const state = await this.provider.getPlaybackState()
+      // Do not overwrite a more recent SDK event with an in-flight Web API response.
+      if (requestVersion !== this.#playRequestVersion || this.#lastHostObservation !== hostBeforeRead) return
       if (this.#pendingTrackUri && state.track?.uri !== this.#pendingTrackUri) return
       if (state.track?.uri === this.#pendingTrackUri) this.#pendingTrackUri = null
       await this.replace(state)

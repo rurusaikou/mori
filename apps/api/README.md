@@ -89,7 +89,7 @@ MORI_WIKIMEDIA_LLM_INPUT_ALLOWED=true
 MORI_WIKIMEDIA_CACHE_ALLOWED=true
 ```
 
-Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。当前实现未把 Spotify Content 放入音乐知识链，也未接入歌词源。
+Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM；Unified 的当前歌曲分析也直接读取已有证据，由对话模型完成收尾表达。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。当前实现未把 Spotify Content 放入音乐知识链，也未接入歌词源。
 
 固定多轮回归样例可用 Mock 随 `pnpm test:api` 离线运行；要用当前配置的真实模型逐条评估，可运行：
 

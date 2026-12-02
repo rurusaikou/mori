@@ -19,3 +19,9 @@ test('failed action responses stay natural without claiming an unconfirmed resul
   assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED' }), /不把当前这首算作搜索结果/)
   assert.doesNotMatch(failedActionResponse({ type: 'music_request', intent: 'RECOMMEND' }, { outcome: 'EXECUTION_FAILED' }), /已经|正在播放/u)
 })
+
+test('selection timeout reports the selected song without claiming that playback started', () => {
+  const text = failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'TIMEOUT', selectedTrack: track })
+  assert.match(text, /身骑白马/)
+  assert.match(text, /没有确认开始播放/)
+})

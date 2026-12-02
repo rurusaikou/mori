@@ -39,3 +39,30 @@ test('action facts remain separate from conversation text and support follow-up 
   assert.match(built.system,/动作后的真实播放观察：playing/)
   assert.match(built.system,/发言时播放：歌曲甲/)
 })
+
+test('late playback observation and persisted selection remain separate from the original timeout', () => {
+  const state = createAgentState({ userMessage: '为什么选这首', currentTrack: track,
+    playbackState: { status: 'playing', currentTrack: track, previousTrack: other },
+    conversationHistory: [], conversationState: {
+      activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲' } },
+      lastMusicSelection: { actionId: 'late', type: 'music_request', intent: 'SEARCH', query: '歌手甲', outcome: 'TIMEOUT', selectedTrack: track,
+        observedPlayback: { track: other, isPlaying: false, observedAt: 1 },
+        recommendationEvidence: { method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 2, reasons: ['按目录条件排序'], missingFeatures: [], matchedFeatures: [] } },
+    } })
+  const { system } = buildMoriContext({ persona: 'Mori', state, relevantMemory: { matches: [] } })
+  assert.match(system, /播放状态：playing/)
+  assert.match(system, /业务结果=TIMEOUT/)
+  assert.match(system, /此前仅未及时确认/)
+  assert.match(system, /推荐实际依据：按目录条件排序/)
+  assert.match(system, /不是授权/)
+  assert.equal(state.conversationState.lastMusicSelection.outcome, 'TIMEOUT')
+})
+
+test('an unverified work cannot leave dependent musical descriptions in the final reply', async () => {
+  const { musicFactIssue, safeMusicFactResponse } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const state = createAgentState({ userMessage: '什么歌', currentTrack: track })
+  const response = '给你换成《未核实歌曲》。这首歌的乐器和旋律很轻快。'
+  const issue = musicFactIssue(response, state)
+  assert.equal(issue.type, 'UNVERIFIED_MUSIC_ENTITY')
+  assert.doesNotMatch(safeMusicFactResponse(response, issue, state), /换成|未核实歌曲|乐器|轻快/)
+})
