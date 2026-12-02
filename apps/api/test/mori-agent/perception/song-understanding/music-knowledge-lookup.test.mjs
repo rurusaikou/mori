@@ -56,6 +56,16 @@ test('scopes not_found to checked providers and never treats a disallowed provid
   assert.equal(forbiddenCalls, 0)
 })
 
+test('returns unavailable when no configured provider is allowed to enter the model', async () => {
+  const lookup = createMusicKnowledgeLookup({ providers: {
+    wikidata: { usage: { llmInputAllowed: false, cacheAllowed: false }, lookup: async () => { throw new Error('must not call') } },
+  } })
+  const result = await lookup(trackQuery)
+  assert.equal(result.outcome, 'unavailable')
+  assert.deepEqual(result.providersChecked, [])
+  assert.match(result.responseConstraint, /资料源暂时不可用/)
+})
+
 test('deduplicates concurrent provider requests for the same entity', async () => {
   let calls = 0
   let release

@@ -24,7 +24,19 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     unresolvedContext: value.unresolvedContext === null ? null : optionalText(value.unresolvedContext, 240) ?? fallback.unresolvedContext,
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
+    ...(Array.isArray(value.retractedFacts ?? fallback.retractedFacts) ? { retractedFacts: normalizeRetractedFacts(value.retractedFacts ?? fallback.retractedFacts) } : {}),
   }
+}
+
+function normalizeRetractedFacts(value) {
+  return value.slice(-8).flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const statement = optionalText(item.statement, 500)
+    const reason = optionalText(item.reason, 80)
+    const lookupId = optionalText(item.lookupId, 100)
+    const retractedAt = optionalText(item.retractedAt, 40)
+    return statement && reason && lookupId && retractedAt ? [{ statement, reason, lookupId, retractedAt }] : []
+  })
 }
 
 function normalizePendingProposal(value, fallback) {

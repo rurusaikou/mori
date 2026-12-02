@@ -52,6 +52,15 @@ test('formats retry, invalid decision, and transport failure diagnostics', () =>
   assert.match(failed, /\[错误\]/)
 })
 
+test('formats lightweight music knowledge lookup and retraction diagnostics', () => {
+  const base = { source: 'runtime', timestamp: '2026-12-02T12:00:00.000Z', runId: 'knowledge-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.3' }
+  const completed = formatCapabilityLogLine({ ...base, stage: 'agent_music_knowledge_completed', lookupId: 'lookup-1', cacheHit: true, outcome: 'found', factCount: 2 })
+  const retracted = formatCapabilityLogLine({ ...base, stage: 'agent_music_fact_retracted', lookupId: 'lookup-1', reason: 'insufficient_evidence' })
+  assert.match(completed, /音乐知识查询完成/)
+  assert.match(completed, /lookup-1/)
+  assert.match(retracted, /不再可信的音乐事实/)
+})
+
 test('formats agent tool stages as readable Chinese text', () => {
   const line = formatCapabilityLogLine({ timestamp: '2026-11-09T12:00:00.000Z', runId: 'agent-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v0.2', model: 'test', stage: 'agent_tool_call', name: 'search_memory' })
   assert.match(line, /Agent 选择调用 Tool/)

@@ -54,6 +54,7 @@ export type ConversationMessage = {
 
 export type ConversationEntity = { id: string; label: string; kind: 'PERSON' | 'PLACE' | 'OBJECT' | 'OTHER' }
 export type ConversationFact = { subject: string; relation: string; object: string; evidence: string; confidence: number }
+export type RetractedMusicFact = { statement: string; reason: string; lookupId: string; retractedAt: string }
 export type PendingMusicProposal = {
   type: 'RECOMMEND'
   query: string
@@ -70,6 +71,8 @@ export type ConversationState = {
   /** Mori 明确提出、尚未被用户接受或拒绝的音乐建议。 */
   pendingProposal: PendingMusicProposal | null
   musicFeedback?: MusicFeedback[]
+  /** Assistant 音乐陈述被重新核实后撤回；原聊天保留，但不再作为后续事实。 */
+  retractedFacts?: RetractedMusicFact[]
 }
 
 export const EMPTY_CONVERSATION_STATE: ConversationState = {

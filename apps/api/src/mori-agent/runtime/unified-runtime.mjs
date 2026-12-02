@@ -267,6 +267,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       let actionRejection = null
       let musicFeedback = null
       let feedbackResponse = null
+      let retractedFact = null
       for (const call of calls) {
         capabilityStage(logRun, 'agent_flow_tool_call', {
           tool: call.name, arguments: call.arguments,
@@ -339,6 +340,18 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                 providersChecked: result.knowledge.providersChecked, factCount: result.knowledge.facts.length,
                 retrievalLatencyMs: result.knowledge.retrievalLatencyMs ?? 0, modelCalls: logRun.modelCalls,
               })
+              if (call.name === 'get_track_insight' && args.refresh === true && result.knowledge
+                && ['not_found', 'ambiguous'].includes(result.knowledge.outcome)) {
+                const statement = state.agentState.conversationState.lastAssistantMessage
+                  ?? state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content
+                if (statement) {
+                  retractedFact = {
+                    statement, reason: result.knowledge.outcome === 'not_found' ? 'insufficient_evidence' : 'ambiguous_entity',
+                    lookupId: result.knowledge.lookupId, retractedAt: new Date().toISOString(),
+                  }
+                  capabilityStage(logRun, 'agent_music_fact_retracted', retractedFact)
+                }
+              }
               action = clientAction(result, tool.name)
             } catch (cause) {
               observation = { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
@@ -385,12 +398,15 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         response: immediateResponse, action: action ?? null,
       })
       if (action) capabilityStage(logRun, 'agent_planned_response', { response: plannedResponse, plannedAction: action })
+      const nextConversationState = retractedFact
+        ? { ...state.context.conversationState, retractedFacts: [...(state.context.conversationState.retractedFacts ?? []), retractedFact].slice(-8) }
+        : state.context.conversationState
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
         context: (action || proposal || actionRejection || feedbackResponse) ? {
           ...state.context,
-          conversationState: { ...state.context.conversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}) },
-        } : state.context,
+          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}) },
+        } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
         trace: [agentStep(state.runId, 'UNIFIED_TOOL_RESULT', { observations })],
       }
     },

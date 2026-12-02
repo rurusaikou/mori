@@ -123,6 +123,24 @@ test('Context Builder prioritizes recent history and enforces the latest-message
   assert.ok(context.budget.systemChars > 0)
 })
 
+test('Context Builder keeps retracted assistant music claims out of later model history', () => {
+  const falseClaim = '《人间》是徐佳莹2015年的专辑。'
+  const context = buildMoriContext({
+    persona: 'Persona',
+    state: {
+      ...base,
+      conversationHistory: [{ role: 'assistant', content: falseClaim, playbackTrack: null, discussionTrack: null }],
+      conversationState: {
+        ...base.conversationState,
+        retractedFacts: [{ statement: falseClaim, reason: 'insufficient_evidence', lookupId: 'lookup-1', retractedAt: new Date().toISOString() }],
+      },
+    },
+    relevantMemory: { matches: [], tasteProfile: [], associations: [] },
+  })
+  assert.equal(context.messages[1].content, '[上一条回复中的音乐事实已撤回，不得引用]')
+  assert.match(context.messages[0].content, /已撤回音乐陈述/)
+})
+
 test('unified runtime allows one read-only tool and feeds its observation back as a tool message', async () => {
   const requests = []
   const runtime = createMoriAgent(async (value) => {
@@ -177,6 +195,8 @@ test('music knowledge lookup reuses get_track_insight without an internal verifi
   assert.match(requests[1].messages.at(-1).content, /not_found/)
   assert.match(result.finalResponse, /当前查询范围未找到/)
   assert.doesNotMatch(result.finalResponse, /确认她没有/)
+  assert.equal(result.conversationContext.conversationState.retractedFacts.length, 1)
+  assert.equal(result.conversationContext.conversationState.retractedFacts[0].reason, 'insufficient_evidence')
 })
 
 test('unified runtime clears provisional text before tool observation and streams final reply', async () => {

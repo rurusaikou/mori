@@ -80,6 +80,17 @@ MORI_AGENT_RUNTIME=graph
 
 Unified 支持从 `/agent/stream` 获取 SSE 增量文本；旧 Runtime 也兼容该端点，但只发送最终结果。流式回复若随后转入 Tool，会先发 reset 事件，再在 Observation 后流式输出最终回复。流式播放状态仍受现有事实保护。
 
+`get_track_insight` 的显式歌曲/歌手查询复用轻量 Music Knowledge Lookup。外部知识源默认关闭；本地确认使用权限后可配置：
+
+```dotenv
+MORI_WIKIDATA_ENABLED=true
+MORI_WIKIPEDIA_ENABLED=true
+MORI_WIKIMEDIA_LLM_INPUT_ALLOWED=true
+MORI_WIKIMEDIA_CACHE_ALLOWED=true
+```
+
+Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。当前实现未把 Spotify Content 放入音乐知识链，也未接入歌词源。
+
 固定多轮回归样例可用 Mock 随 `pnpm test:api` 离线运行；要用当前配置的真实模型逐条评估，可运行：
 
 ```bash

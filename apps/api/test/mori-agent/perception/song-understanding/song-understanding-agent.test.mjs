@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSongUnderstandingAgent } from '../../../../src/mori-agent/perception/song-understanding/song-understanding-agent.mjs'
 import { createTrackInsightRepository } from '../../../../src/mori-agent/perception/song-understanding/insight-repository.mjs'
-import { createSongEvidenceProviders } from '../../../../src/mori-agent/perception/song-understanding/providers.mjs'
+import { createMusicKnowledgeProviders, createSongEvidenceProviders } from '../../../../src/mori-agent/perception/song-understanding/providers.mjs'
 import { validateSongInsight } from '../../../../src/mori-agent/perception/song-understanding/song-understanding.types.mjs'
 
 const layer = (extra = {}) => ({ available: false, summary: '', confidence: 0, sources: [], ...extra })
@@ -45,6 +45,39 @@ test('never invents missing semantic layers when the LLM fails', async () => {
 
 test('keeps external providers disabled until explicitly configured', () => {
   assert.deepEqual(createSongEvidenceProviders({ env: {}, fetchImpl: async () => { throw new Error('must not call') } }), { lyrics: null, credits: null, reception: null })
+  assert.deepEqual(createMusicKnowledgeProviders({ env: {}, fetchImpl: async () => { throw new Error('must not call') } }), { wikidata: null, wikipedia: null })
+})
+
+test('Wikidata provider keeps access and AI usage permissions separate', async () => {
+  const responses = [
+    { search: [{ id: 'Q1' }] },
+    { entities: { Q1: { id: 'Q1', labels: { zh: { value: '人间' } }, descriptions: { zh: { value: '徐佳莹演唱的歌曲' } }, aliases: {}, claims: {
+      P175: [{ mainsnak: { datavalue: { value: { id: 'Q2' } } } }],
+      P577: [{ mainsnak: { datavalue: { value: { time: '+2026-01-01T00:00:00Z' } } } }],
+    } } } },
+    { entities: { Q2: { id: 'Q2', labels: { zh: { value: '徐佳莹' } } } } },
+  ]
+  const urls = []
+  const providers = createMusicKnowledgeProviders({
+    env: { MORI_WIKIDATA_ENABLED: 'true', MORI_WIKIMEDIA_LLM_INPUT_ALLOWED: 'true', MORI_WIKIMEDIA_CACHE_ALLOWED: 'false' },
+    fetchImpl: async (url) => { urls.push(String(url)); return { ok: true, json: async () => responses.shift() } },
+  })
+  const result = await providers.wikidata.lookup({ entity: { type: 'track', name: '人间', artist: '徐佳莹' }, aspect: 'facts' })
+  assert.equal(providers.wikidata.usage.llmInputAllowed, true)
+  assert.equal(providers.wikidata.usage.cacheAllowed, false)
+  assert.equal(result.candidates[0].performers[0], '徐佳莹')
+  assert.equal(result.candidates[0].facts.find((fact) => fact.predicate === 'release_date').value, '2026-01-01')
+  assert.equal(urls.length, 3)
+})
+
+test('Wikipedia provider returns only a bounded search excerpt with attribution', async () => {
+  const providers = createMusicKnowledgeProviders({
+    env: { MORI_WIKIPEDIA_ENABLED: 'true', MORI_WIKIMEDIA_LLM_INPUT_ALLOWED: 'true', MORI_WIKIMEDIA_CACHE_ALLOWED: 'true' },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ pages: [{ id: 7, key: '再见二丁目', title: '再见二丁目', description: '杨千嬅歌曲', excerpt: '<span>歌曲背景摘要</span>' }] }) }),
+  })
+  const result = await providers.wikipedia.lookup({ entity: { type: 'track', name: '再见二丁目', artist: '杨千嬅' }, aspect: 'background' })
+  assert.equal(result.candidates[0].content, '歌曲背景摘要')
+  assert.match(result.candidates[0].sourceUrl, /wiki/)
 })
 
 test('lyrics provider sends track identity and keeps only the provider result', async () => {
