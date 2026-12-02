@@ -137,6 +137,9 @@ function describe(entry) {
     'song_understanding/analysis_completed': () => `歌曲四层理解完成：《${safe(entry.title)}》；缺失层：${list(entry.missingLayers)}；模型：${safe(entry.model)}。`,
     'song_understanding/analysis_failed': () => `歌曲理解模型失败，已返回证据约束的降级结果：《${safe(entry.title)}》；原因：${safe(entry.error)}。`,
     'song_understanding/provider_failed': () => `歌曲理解数据源 ${safe(entry.provider)} 请求失败：《${safe(entry.title)}》；原因：${safe(entry.error)}。`,
+    'music_knowledge/provider_availability': () => entry.musicKnowledge?.available
+      ? `音乐知识查询已启用：${list(entry.musicKnowledge.providers)}。`
+      : `音乐知识查询不可用：${safe(entry.musicKnowledge?.reason)}；已配置 Provider：${list(entry.musicKnowledge?.configuredProviders)}。`,
     'extension/content_contexts_reinjected': () => `扩展更新后已恢复 ${entry.restoredTabs}/${entry.attemptedTabs} 个网页。`,
     'extension/content_reinjection_failed': () => `扩展网页恢复失败：${safe(entry.error)}。`,
     'runtime/request_failed': () => `扩展请求 ${safe(entry.type)} 处理失败：${safe(entry.error)}。`,

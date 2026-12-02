@@ -18,6 +18,17 @@ export function createMusicKnowledgeProviders({ env = process.env, fetchImpl = f
   }
 }
 
+export function musicKnowledgeProviderAvailability(providers) {
+  const configured = ['wikidata', 'wikipedia'].filter((name) => providers?.[name])
+  const allowed = configured.filter((name) => providers[name].usage?.llmInputAllowed)
+  return {
+    available: allowed.length > 0,
+    providers: allowed,
+    configuredProviders: configured,
+    reason: allowed.length ? null : 'NO_ALLOWED_PROVIDER',
+  }
+}
+
 function createWikidataProvider(env, fetchImpl) {
   const endpoint = env.MORI_WIKIDATA_ENDPOINT?.trim() || 'https://www.wikidata.org/w/api.php'
   return {

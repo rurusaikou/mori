@@ -76,7 +76,14 @@ export async function sendCompanionMessage(
   const moriMessage: ConversationMessage = { id: crypto.randomUUID(), role: 'mori', text: reply, createdAt: new Date().toISOString(), playbackTrack: replyTrack, discussionTrack }
   if (execution && agentResult.action?.actionId) {
     const action = agentResult.action
-    moriMessage.musicAction = { actionId: action.actionId!, type: action.type, ...(action.type === 'music_request' ? { intent: action.intent, query: action.query } : { command: action.command }), outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, recommendationEvidence: execution.recommendationEvidence }
+    moriMessage.musicAction = {
+      actionId: action.actionId!, type: action.type, policyStatus: 'AUTHORIZED',
+      lifecycle: execution.outcome === 'TIMEOUT' ? 'TIMED_OUT' : execution.outcome === 'CANCELLED' ? 'CANCELLED' : 'SETTLED',
+      ...(action.type === 'music_request' ? { intent: action.intent, query: action.query } : { command: action.command }),
+      outcome: execution.outcome, errorCode: execution.errorCode, userVisibleReason: reply,
+      selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback,
+      recommendationEvidence: execution.recommendationEvidence,
+    }
   }
   // Bound local history so long-lived profiles do not grow chrome.storage indefinitely before a
   // server-side conversation store exists.
@@ -86,6 +93,13 @@ export async function sendCompanionMessage(
     ...(agentResult.conversationContext?.conversationState ?? conversationState),
     lastUserMessage: value,
     lastAssistantMessage: reply,
+    ...(execution && agentResult.action ? { lastActionResult: {
+      actionId: agentResult.action.actionId ?? null,
+      tool: agentResult.action.type === 'playback_control' ? 'playback_control' : agentResult.action.intent === 'SEARCH' ? 'search_music' : 'recommend_music',
+      status: ['SUCCESS', 'NO_MATCH'].includes(execution.outcome) ? 'SUCCEEDED' : 'FAILED',
+      outcome: execution.outcome, ...(execution.errorCode ? { errorCode: execution.errorCode } : {}),
+      userVisibleReason: reply, observedAt: Date.now(),
+    } } : {}),
   }
   await extensionStorage.setConversationState({ localDate, state: nextConversationState })
   if (agentResult.action?.actionId && agentResult.exchangeId && execution) {

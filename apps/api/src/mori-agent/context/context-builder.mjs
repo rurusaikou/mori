@@ -41,13 +41,16 @@ function buildRuntimeContext(state) {
   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
   const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction
   if (lastAction) {
-    lines.push(`最近音乐动作：${lastAction.intent ?? lastAction.command ?? lastAction.type}；结果=${lastAction.outcome}；选中=${describeTrack(lastAction.selectedTrack)}`)
+    lines.push(`最近音乐动作：Action ${lastAction.actionId}；策略=${lastAction.policyStatus ?? 'unknown'}；生命周期=${lastAction.lifecycle ?? 'unknown'}；业务结果=${lastAction.outcome}；动作=${lastAction.intent ?? lastAction.command ?? lastAction.type}；选中=${describeTrack(lastAction.selectedTrack)}${lastAction.errorCode ? `；错误码=${lastAction.errorCode}` : ''}`)
+    if (lastAction.userVisibleReason) lines.push(`该动作用户看到的结果：${clip(lastAction.userVisibleReason, 240)}`)
     if (lastAction.observedPlayback) lines.push(`动作后的真实播放观察：${lastAction.observedPlayback.isPlaying ? 'playing' : 'paused'}；歌曲=${describeTrack(lastAction.observedPlayback.track)}；可用性=${lastAction.observedPlayback.availability ?? 'unknown'}；观察时间=${new Date(lastAction.observedPlayback.observedAt).toISOString()}`)
     if (lastAction.recommendationEvidence) {
       const e = lastAction.recommendationEvidence
       lines.push(`推荐实际依据：${e.reasons.join('；')}；未测量目标=${e.missingFeatures.join(',') || '无'}；已有特征对比=${e.matchedFeatures.map((f) => `${f.feature}:${f.actual} 对比 ${f.target} (${f.source})`).join('；')}`)
     }
   }
+  const lastActionResult = state.conversationState?.lastActionResult
+  if (lastActionResult) lines.push(`最近动作结果：Action ${lastActionResult.actionId ?? '未创建'}；Tool=${lastActionResult.tool}；状态=${lastActionResult.status}；业务结果=${lastActionResult.outcome ?? '—'}${lastActionResult.errorCode ? `；错误码=${lastActionResult.errorCode}` : ''}；用户看到=${clip(lastActionResult.userVisibleReason, 220)}；时间=${new Date(lastActionResult.observedAt).toISOString()}`)
   for (const f of (state.conversationState?.musicFeedback ?? []).slice(-5)) lines.push(`用户歌曲反馈：${describeTrack(f.track)}；${f.stance}；${f.scope}`)
   for (const item of (state.conversationState?.retractedFacts ?? []).slice(-3)) lines.push(`已撤回音乐陈述：${clip(item.statement, 180)}；原因=${item.reason}；不得再次作为事实引用`)
   return lines.join('\n')

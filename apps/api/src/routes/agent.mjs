@@ -127,6 +127,7 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     capabilityStage(correlatedLogRun, result.success ? 'agent_route_completed' : 'agent_route_failed', {
       requestId, exchangeId, runId: result.meta?.runId ?? null, success: result.success,
       actionType: result.action?.type ?? 'direct_response', actionId: action?.actionId ?? null, httpStatus: result.success ? 200 : 400,
+      modelCalls: result.meta?.modelCalls ?? null,
       ...(result.error ? { error: result.error } : {}),
     })
     const payload = { ...result, ...(action ? { action } : {}), exchangeId, ...(actionResultToken ? { actionResultToken } : {}) }
@@ -231,7 +232,7 @@ function conversationRecord(input, userId, exchangeId, role, status, createdAt) 
 }
 
 function dispatchedAction(action) {
-  const common = { ...action, contractVersion: 2, actionId: randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }
+  const common = { ...action, contractVersion: 2, actionId: action.actionId ?? randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }
   if (action.type === 'playback_control') return { ...common, actionType: 'PLAYBACK_CONTROL', parameters: { command: action.command } }
   if (action.intent === 'SEARCH') return { ...common, actionType: 'MUSIC_SEARCH', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.target ? { target: action.target } : {}) } }
   return { ...common, actionType: 'MUSIC_RECOMMEND', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.conditions ? { conditions: action.conditions } : {}), ...(action.preferredUris ? { preferredUris: action.preferredUris } : {}) } }

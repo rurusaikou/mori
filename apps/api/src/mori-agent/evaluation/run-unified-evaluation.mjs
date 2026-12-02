@@ -21,7 +21,7 @@ for (const testCase of UNIFIED_CONVERSATION_CASES) {
   }
   const evaluation = evaluateConversationCase(testCase, result)
   results.push(evaluation)
-  console.log(JSON.stringify({ ...evaluation, model: result.meta?.model, latencyMs: result.meta?.latency }))
+  console.log(JSON.stringify({ ...evaluation, model: result.meta?.model, modelCalls: result.meta?.modelCalls ?? null, latencyMs: result.meta?.latency }))
 }
 
 if (results.length) {

@@ -424,6 +424,7 @@ test('playback control delegates next-track switching to the Extension', async (
   const result = await agent(async () => ++calls === 1
     ? response({ action: 'tool', intent: 'CONTROL', conversationMove: 'ACKNOWLEDGE', reason: '用户要求切歌', response: null, toolCall: { name: 'playback_control', arguments: { command: 'NEXT' } } })
     : response({ response: '正在切歌。' }), { scene: 'LISTEN_REQUEST', meaning: '用户要求切到下一首', listeningRequest: { type: 'CONTROL', control: 'NEXT', song: null, artist: null, preferences: [], excludeCurrentTrack: true } }).execute({ ...base, userMessage: '切歌' })
+  assert.equal(result.success, true, result.error)
   assert.deepEqual(result.action, { type: 'playback_control', command: 'NEXT' })
   assert.equal(result.finalResponse, '好，我先试着切到下一首，等播放器确认一下。')
 })

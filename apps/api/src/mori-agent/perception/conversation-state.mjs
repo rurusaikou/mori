@@ -22,9 +22,23 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     lastUserMessage: optionalText(value.lastUserMessage, 500) ?? fallback.lastUserMessage,
     lastAssistantMessage: optionalText(value.lastAssistantMessage, 500) ?? fallback.lastAssistantMessage,
     unresolvedContext: value.unresolvedContext === null ? null : optionalText(value.unresolvedContext, 240) ?? fallback.unresolvedContext,
+    lastActionResult: normalizeLastActionResult(value.lastActionResult, fallback.lastActionResult ?? null),
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
     ...(Array.isArray(value.retractedFacts ?? fallback.retractedFacts) ? { retractedFacts: normalizeRetractedFacts(value.retractedFacts ?? fallback.retractedFacts) } : {}),
+  }
+}
+
+function normalizeLastActionResult(value, fallback) {
+  if (value === null) return null
+  if (!value || typeof value !== 'object' || !['search_music', 'recommend_music', 'playback_control'].includes(value.tool)
+    || !['REJECTED', 'FAILED', 'SUCCEEDED'].includes(value.status) || !Number.isFinite(value.observedAt)) return fallback
+  const outcome = ['SUCCESS', 'NO_MATCH', 'EXECUTION_FAILED', 'TIMEOUT', 'CANCELLED'].includes(value.outcome) ? value.outcome : undefined
+  return {
+    actionId: typeof value.actionId === 'string' ? value.actionId.slice(0, 100) : null,
+    tool: value.tool, status: value.status, ...(outcome ? { outcome } : {}),
+    ...(typeof value.errorCode === 'string' ? { errorCode: value.errorCode.slice(0, 100) } : {}),
+    userVisibleReason: optionalText(value.userVisibleReason, 300) ?? '', observedAt: value.observedAt,
   }
 }
 

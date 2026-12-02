@@ -35,13 +35,15 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
     query = proposal.query.trim()
   }
   const playback = state.playbackState
+  if (call.name === 'playback_control') {
+    if (!COMMANDS.has(args.command)) return reject('播放命令无效')
+    if (playback?.status === 'none' || !(playback?.currentTrack ?? state.currentTrack)) return reject('当前没有可控制的歌曲', 'NO_CURRENT_TRACK')
+  }
   // needs-device / autoplay-blocked 等状态可能由 Extension 恢复，不在 API 猜测设备结果。
   if (musicSearchMode === 'library' && ['needs-auth', 'needs-premium'].includes(playback?.availability)) {
     return reject('Spotify 当前没有可用的播放授权', 'PLAYBACK_UNAVAILABLE')
   }
   if (call.name === 'playback_control') {
-    if (!COMMANDS.has(args.command)) return reject('播放命令无效')
-    if (playback?.status === 'none' || !(playback?.currentTrack ?? state.currentTrack)) return reject('当前没有可控制的歌曲', 'NO_CURRENT_TRACK')
     return { status: 'AUTHORIZED', source, evidence: quote, parameters: { command: args.command } }
   }
   let target, conditions

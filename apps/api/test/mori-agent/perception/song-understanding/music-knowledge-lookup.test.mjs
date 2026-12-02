@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createMusicKnowledgeLookup, knowledgeCacheKey, normalizeKnowledgeQuery } from '../../../../src/mori-agent/perception/song-understanding/music-knowledge-lookup.mjs'
+import { createMusicKnowledgeProviders, musicKnowledgeProviderAvailability } from '../../../../src/mori-agent/perception/song-understanding/providers.mjs'
 import { createTrackInsightRepository } from '../../../../src/mori-agent/perception/song-understanding/insight-repository.mjs'
 
 const trackQuery = { entity: { type: 'track', name: '人间', artist: '徐佳莹' }, aspect: 'facts' }
@@ -57,13 +58,42 @@ test('scopes not_found to checked providers and never treats a disallowed provid
 })
 
 test('returns unavailable when no configured provider is allowed to enter the model', async () => {
-  const lookup = createMusicKnowledgeLookup({ providers: {
+  const providers = {
     wikidata: { usage: { llmInputAllowed: false, cacheAllowed: false }, lookup: async () => { throw new Error('must not call') } },
-  } })
+  }
+  const lookup = createMusicKnowledgeLookup({ providers })
   const result = await lookup(trackQuery)
   assert.equal(result.outcome, 'unavailable')
+  assert.equal(result.unavailableReason, 'NO_ALLOWED_PROVIDER')
   assert.deepEqual(result.providersChecked, [])
   assert.match(result.responseConstraint, /资料源暂时不可用/)
+  assert.deepEqual(musicKnowledgeProviderAvailability(providers), {
+    available: false, providers: [], configuredProviders: ['wikidata'], reason: 'NO_ALLOWED_PROVIDER',
+  })
+})
+
+test('historical catalog release dates do not support a latest-release claim', async () => {
+  const lookup = createMusicKnowledgeLookup({ providers: {
+    wikidata: {
+      usage: { llmInputAllowed: true, cacheAllowed: false },
+      lookup: async () => ({ provider: 'wikidata', outcome: 'found', candidates: [{
+        id: 'Q2', name: '人间', performers: ['徐佳莹'], facts: [{ predicate: 'release_date', value: '2015-02-02' }], sourceUrl: 'https://www.wikidata.org/wiki/Q2',
+      }] }),
+    },
+  } })
+  const result = await lookup({ ...trackQuery, aspect: 'latest' })
+  assert.equal(result.outcome, 'found')
+  assert.equal(result.entityMatched, true)
+  assert.equal(result.requestedFact.supported, false)
+  assert.equal(result.requestedFact.factIds.length, 0)
+  assert.match(result.responseConstraint, /没有支持.*latest/)
+})
+
+test('reports no allowed provider when all four deployment flags are unset', () => {
+  const providers = createMusicKnowledgeProviders({ env: {}, fetchImpl: async () => { throw new Error('must not call') } })
+  assert.deepEqual(musicKnowledgeProviderAvailability(providers), {
+    available: false, providers: [], configuredProviders: [], reason: 'NO_ALLOWED_PROVIDER',
+  })
 })
 
 test('deduplicates concurrent provider requests for the same entity', async () => {

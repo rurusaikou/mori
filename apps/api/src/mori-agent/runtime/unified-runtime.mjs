@@ -8,7 +8,10 @@ import { END, START, StateGraph, Annotation } from '@langchain/langgraph'
 import { agentStep } from '../shared/agent-types.mjs'
 import { capabilityStage } from '../shared/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION } from '../expression/prompts.mjs'
-import { playbackFactIssue, safePlaybackFallback } from '../expression/response-quality.mjs'
+import {
+  isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
+  safeMusicFactFallback, safePlaybackFallback,
+} from '../expression/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
 import { isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionResponse } from './action-policy.mjs'
@@ -143,7 +146,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         historyCount: agentState.conversationHistory.length,
       })
       const runtimeTools = createRuntimeTools(agentState, options, musicSearchMode, context)
-      const tools = Object.values(runtimeTools)
+      const hasCurrentTrack = agentState.playbackState.status !== 'none'
+        && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
+      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'playback_control' || hasCurrentTrack)
       safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
       const toolDefinitions = tools.map((tool) => ({
         name: tool.name,
@@ -177,7 +182,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
 
     async agent(state) {
       const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
-      const initialAttempt = await runUnifiedModelAttempt({ agentLlm, request: initialRequest, onStreamEvent, logRun, phase: 'initial' })
+      const bufferMusicFacts = shouldBufferMusicFactStream(state.agentState)
+      const initialAttempt = await runUnifiedModelAttempt({
+        agentLlm, request: initialRequest, onStreamEvent, logRun, phase: 'initial', bufferText: bufferMusicFacts,
+      })
       let selectedAttempt = initialAttempt
       let firstResponse = decisionResponse(initialAttempt.response)
       let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion)
@@ -196,7 +204,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           initialPromptChars: promptChars(state.messages), retryPromptChars: promptChars(retryMessages),
         })
         const retryRequest = { ...initialRequest, messages: retryMessages }
-        const retryAttempt = await runUnifiedModelAttempt({ agentLlm, request: retryRequest, onStreamEvent, logRun, phase: 'empty_decision_retry' })
+        const retryAttempt = await runUnifiedModelAttempt({
+          agentLlm, request: retryRequest, onStreamEvent, logRun, phase: 'empty_decision_retry', bufferText: bufferMusicFacts,
+        })
         const retryResponse = decisionResponse(retryAttempt.response)
         const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion)
         attempts.push(attemptLogData(retryAttempt, retryContract))
@@ -226,9 +236,24 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
       capabilityStage(logRun, 'agent_flow_analysis', decisionView.analysis)
       capabilityStage(logRun, 'agent_flow_decision', decisionView.decision)
+      const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
+      const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
-      const directResponse = safePublicReply(playbackIssue ? safePlaybackFallback(playbackIssue) : firstResponse.content)
-      if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, selectedAttempt.chunks, directResponse)
+      const knowledgeIssue = firstResponse.toolCalls.length || correction ? null : musicFactIssue(firstResponse.content, state.agentState)
+      const directResponse = safePublicReply(
+        correction ? safeMusicCorrectionResponse()
+          : playbackIssue ? safePlaybackFallback(playbackIssue)
+            : knowledgeIssue ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability)
+              : firstResponse.content,
+      )
+      const directRetraction = correction ? {
+        statement: previousAssistant, reason: 'user_correction', lookupId: `correction_${randomUUID()}`, retractedAt: new Date().toISOString(),
+      } : null
+      if (directRetraction) capabilityStage(logRun, 'agent_music_fact_retracted', directRetraction)
+      if (knowledgeIssue) capabilityStage(logRun, 'agent_music_grounding_failed', {
+        issue: knowledgeIssue, lookupInvoked: false, providerAvailability: options.musicKnowledgeLookup?.availability ?? null,
+      })
+      if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, selectedAttempt.forwardedChunks ?? [], directResponse)
       if (!firstResponse.toolCalls.length) capabilityStage(logRun, 'agent_flow_result', {
         status: firstResponse.decisionType === 'SAFE_FALLBACK' ? 'SAFE_FALLBACK' : 'DIRECT_RESPONSE', response: directResponse,
       })
@@ -236,7 +261,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         decisionType: firstResponse.decisionType,
         contentLength: firstResponse.content.length,
         toolCallCount: firstResponse.toolCalls.length,
-        playbackFactIssue: playbackIssue,
+        playbackFactIssue: playbackIssue, musicFactIssue: knowledgeIssue,
         completion: selectedAttempt.response.completion ?? null,
         tokenUsage: decisionTokenUsage(attempts), modelCalls: logRun.modelCalls,
         modelLatencyMs: attempts.reduce((total, attempt) => total + attempt.modelLatencyMs, 0),
@@ -249,9 +274,14 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         messages: [...state.messages, assistantMessage(firstResponse)],
         // pendingProposal 只对紧邻的下一条用户回复有效。如果该轮直接回答而没有
         // 接受提议或创建新提议，必须消耗并清除旧提议，避免后续“嗯/好”误触发。
-        context: firstResponse.toolCalls.length || !state.context.conversationState.pendingProposal
-          ? state.context
-          : { ...state.context, conversationState: { ...state.context.conversationState, pendingProposal: null } },
+        context: directRetraction
+          ? { ...state.context, conversationState: {
+              ...state.context.conversationState, pendingProposal: null,
+              retractedFacts: [...(state.context.conversationState.retractedFacts ?? []), directRetraction].slice(-8),
+            } }
+          : firstResponse.toolCalls.length || !state.context.conversationState.pendingProposal
+            ? state.context
+            : { ...state.context, conversationState: { ...state.context.conversationState, pendingProposal: null } },
         trace: [traceStep(state, 'UNIFIED_AGENT_RESPONSE', { content: firstResponse.content, toolCalls: firstResponse.toolCalls })],
       }
     },
@@ -264,19 +294,32 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const observations = []
       let action = null
       let proposal = null
+      let proposalRejection = null
       let actionRejection = null
       let musicFeedback = null
       let feedbackResponse = null
       let retractedFact = null
+      const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
+      const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
+      if (correction) retractedFact = {
+        statement: previousAssistant, reason: 'user_correction', lookupId: `correction_${randomUUID()}`, retractedAt: new Date().toISOString(),
+      }
       for (const call of calls) {
+        const actionCandidateId = isMusicSideEffectTool(call.name) ? randomUUID() : null
+        let authorizedActionId = null
         capabilityStage(logRun, 'agent_flow_tool_call', {
-          tool: call.name, arguments: call.arguments,
+          tool: call.name, actionId: actionCandidateId, arguments: call.arguments,
         })
         const tool = safeTools[call.name]
         let args = call.arguments
         let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args)
         let observation
-        if (tooManyCalls) observation = { ok: false, error: '本轮最多执行一个 Tool；所有并发 Tool Call 均未执行' }
+        if (correction) {
+          observation = { ok: false, error: '用户正在纠正上一轮音乐事实；已停止本轮工具调用，等待明确核实请求' }
+          actionRejection ??= { status: 'REJECTED', code: 'USER_CORRECTION_HOLD', reason: observation.error, actionId: actionCandidateId }
+          capabilityStage(logRun, 'agent_music_fact_expansion_stopped', { tool: call.name, reason: observation.error })
+        }
+        else if (tooManyCalls) observation = { ok: false, error: '本轮最多执行一个 Tool；所有并发 Tool Call 均未执行' }
         else if (call.name === 'record_music_feedback') {
           musicFeedback = recordFeedback(args, state.agentState)
           feedbackResponse = musicFeedback ? '记住了，这首歌的反馈会用于接下来的选歌。' : '你说的是哪一首歌？'
@@ -287,6 +330,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           const response = validationError ? '' : args.response.trim()
           const responseIssue = validationError ? null : playbackFactIssue(response, state.agentState)
           if (validationError) observation = { ok: false, error: validationError }
+          else if (musicFactIssue(response, state.agentState)) {
+            proposalRejection = musicFactIssue(response, state.agentState)
+            observation = { ok: false, error: '建议文案包含未经验证的音乐事实' }
+          }
           else if (!/[?？]/u.test(response)) observation = { ok: false, error: 'propose_music.response 必须是等待用户确认的问句' }
           else if (safePublicReply(response) !== response) observation = { ok: false, error: '建议回复含内部上下文标记' }
           else if (responseIssue) observation = { ok: false, error: `propose_music.response 不能声称未执行的播放事实：${responseIssue}` }
@@ -296,11 +343,22 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
             observation = { ok: true, result: { status: 'PROPOSED', proposal } }
           }
         }
+        else if (!tool && isMusicSideEffectTool(call.name)) {
+          const policy = call.name === 'playback_control'
+            ? validateMusicActionPolicy(call, state.agentState, { musicSearchMode, enabled: true })
+            : validateMusicActionPolicy(call, state.agentState, { musicSearchMode, enabled: false })
+          validationError = policy.reason
+          actionRejection = { ...policy, actionId: actionCandidateId }
+          observation = { ok: false, error: policy.reason, policyStatus: policy.status, errorCode: policy.code }
+        }
         else if (!tool) observation = { ok: false, error: '该 Tool 未在 Unified Runtime 中开放' }
         else {
           if (isMusicSideEffectTool(call.name)) {
-            const policy = validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
+            const policy = correction
+              ? { status: 'REJECTED', code: 'USER_CORRECTION_HOLD', reason: '用户正在纠正上一轮音乐事实；先停止新的搜索、推荐和播放动作' }
+              : validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
             if (policy.status === 'AUTHORIZED') {
+              authorizedActionId = actionCandidateId
               args = policy.parameters
               // Evidence only proves that the action is grounded in an allowed source. Keep it
               // separate from policy authorization so logs never imply a second semantic vote.
@@ -323,7 +381,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
               })
             } else {
               validationError = policy.reason
-              actionRejection = policy
+              actionRejection = { ...policy, actionId: actionCandidateId }
             }
           }
           if (validationError) observation = { ok: false, error: validationError }
@@ -337,6 +395,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
               if (call.name === 'get_track_insight' && result.knowledge) capabilityStage(logRun, 'agent_music_knowledge_completed', {
                 lookupId: result.knowledge.lookupId, aspect: args.aspect ?? 'facts', cacheHit: result.knowledge.cacheHit,
                 outcome: result.knowledge.outcome, assessment: result.knowledge.assessment,
+                unavailableReason: result.knowledge.unavailableReason ?? null,
                 providersChecked: result.knowledge.providersChecked, factCount: result.knowledge.facts.length,
                 retrievalLatencyMs: result.knowledge.retrievalLatencyMs ?? 0, modelCalls: logRun.modelCalls,
               })
@@ -353,6 +412,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                 }
               }
               action = clientAction(result, tool.name)
+              if (action && authorizedActionId) action.actionId = authorizedActionId
             } catch (cause) {
               observation = { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
               if (call.name === 'get_track_insight') capabilityStage(logRun, 'agent_music_knowledge_failed', {
@@ -362,10 +422,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           }
         }
         if (isMusicSideEffectTool(call.name) && !observation.ok) {
-          actionRejection ??= { status: 'REJECTED', code: 'ACTION_NOT_CREATED', reason: observation.error }
+          actionRejection ??= { status: 'REJECTED', code: 'ACTION_NOT_CREATED', reason: observation.error, actionId: actionCandidateId }
           observation = { ...observation, policyStatus: actionRejection.status, errorCode: actionRejection.code }
           capabilityStage(logRun, 'agent_action_authorization_rejected', {
-            tool: call.name, reason: actionRejection.reason, errorCode: actionRejection.code, modelCalls: logRun.modelCalls,
+            tool: call.name, actionId: actionRejection.actionId ?? actionCandidateId, reason: actionRejection.reason, errorCode: actionRejection.code, modelCalls: logRun.modelCalls,
           })
         }
         observations.push({ call, observation })
@@ -391,21 +451,33 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const plannedResponse = action ? safeToolResponse(actionResult, '') : null
       const proposalResponse = proposal ? state.firstResponse.toolCalls.find((call) => call.name === 'propose_music')?.arguments.response.trim() : null
       // 拒绝的副作用不进入自由收尾模型，避免用语言承诺一个不存在的客户端动作。
-      const immediateResponse = plannedResponse ?? (proposalResponse ? safePublicReply(proposalResponse) : null) ?? feedbackResponse ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
+      const immediateCandidate = correction ? safeMusicCorrectionResponse(previousAssistant)
+        : proposalRejection ? safeMusicFactResponse(proposalResponse ?? '', proposalRejection, state.agentState, options.musicKnowledgeLookup?.availability)
+          : plannedResponse ?? (proposalResponse ? safePublicReply(proposalResponse) : null) ?? feedbackResponse ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
+      const immediateIssue = correction ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
+      const immediateResponse = immediateIssue ? safeMusicFactResponse(immediateCandidate ?? '', immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate
       if (immediateResponse) onStreamEvent?.({ type: 'delta', text: immediateResponse })
       if (immediateResponse) capabilityStage(logRun, 'agent_flow_result', {
-        status: action ? 'ACTION_PLANNED' : proposal ? 'PROPOSAL_CREATED' : actionRejection ? 'ACTION_REJECTED' : 'TOOL_COMPLETED',
+        status: correction ? 'MUSIC_FACT_CORRECTION_ACKNOWLEDGED' : action ? 'ACTION_PLANNED' : proposal ? 'PROPOSAL_CREATED' : actionRejection ? 'ACTION_REJECTED' : 'TOOL_COMPLETED',
         response: immediateResponse, action: action ?? null,
       })
       if (action) capabilityStage(logRun, 'agent_planned_response', { response: plannedResponse, plannedAction: action })
       const nextConversationState = retractedFact
         ? { ...state.context.conversationState, retractedFacts: [...(state.context.conversationState.retractedFacts ?? []), retractedFact].slice(-8) }
         : state.context.conversationState
+      const lastActionResult = actionRejection ? {
+        actionId: actionRejection.actionId ?? null,
+        tool: observations.find(({ observation }) => observation.errorCode === actionRejection.code)?.call.name ?? calls[0]?.name,
+        status: 'REJECTED',
+        errorCode: actionRejection.code,
+        userVisibleReason: immediateResponse ?? rejectedMusicActionResponse(actionRejection.code),
+        observedAt: Date.now(),
+      } : null
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
         context: (action || proposal || actionRejection || feedbackResponse) ? {
           ...state.context,
-          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}) },
+          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
         } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
         trace: [agentStep(state.runId, 'UNIFIED_TOOL_RESULT', { observations })],
       }
@@ -432,7 +504,6 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
               })
             }
             chunks.push(event.delta)
-            onStreamEvent({ type: 'delta', text: event.delta })
           }
         })
         : await agentLlm(request)
@@ -448,16 +519,24 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const candidate = !finalIncomplete && final.content.trim()
         ? final.content.trim()
         : '我拿到的信息还没有整理成可靠的回答。你可以再问我一次。'
+      const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
+      const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
       const playbackIssue = playbackFactIssue(candidate, state.agentState)
-      const modelFinalResponse = playbackIssue ? safePlaybackFallback(playbackIssue) : candidate
+      const knowledgeIssue = correction ? null : musicFactIssue(candidate, { ...state.agentState, toolResult: state.toolResult })
+      const modelFinalResponse = correction ? safeMusicCorrectionResponse(previousAssistant)
+        : playbackIssue ? safePlaybackFallback(playbackIssue)
+          : knowledgeIssue ? safeMusicFactResponse(candidate, knowledgeIssue, { ...state.agentState, toolResult: state.toolResult }, options.musicKnowledgeLookup?.availability)
+            : candidate
       const finalResponse = safePublicReply(safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse))
-      emitVerifiedText(onStreamEvent, chunks, finalResponse)
+      // 读取型 Tool 的收尾文本可能重新引入 Tool Result 不支持的音乐事实。先完整校验，
+      // 再一次性发出，避免用户先看到错误内容、随后又被 reset。
+      emitVerifiedText(onStreamEvent, [], finalResponse)
       capabilityStage(logRun, 'agent_flow_result', { status: 'READ_TOOL_COMPLETED', response: finalResponse })
       const tokenUsage = mergeAgentUsage(state.tokenUsage, response.tokenUsage)
       capabilityStage(logRun, 'agent_unified_final_response', {
         response: finalResponse,
         tools: state.toolResult?.observations?.map(({ call }) => call.name) ?? [],
-        playbackFactIssue: playbackIssue, modelCalls: logRun.modelCalls,
+        playbackFactIssue: playbackIssue, musicFactIssue: knowledgeIssue, modelCalls: logRun.modelCalls,
         modelLatencyMs: Date.now() - modelStartedAt,
         ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
         streamed: firstDeltaAt !== null,
@@ -529,11 +608,14 @@ function validateDecisionContract(response, completion = null) {
   return { valid: false, reason: 'EMPTY_DECISION' }
 }
 
-async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase }) {
+async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase, bufferText = false }) {
   logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
   const startedAt = Date.now()
   let firstDeltaAt = null
   const chunks = []
+  const forwardedChunks = []
+  let pendingSentence = ''
+  let holdForMusicFactCheck = bufferText
   capabilityStage(logRun, 'agent_unified_model_started', {
     phase, modelCalls: logRun.modelCalls, messageCount: request.messages.length,
     promptChars: promptChars(request.messages), toolCount: request.tools.length, maxTokens: request.maxTokens,
@@ -550,7 +632,20 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
           capabilityStage(logRun, 'agent_unified_first_delta', { phase, ttftMs: firstDeltaAt - startedAt })
         }
         chunks.push(event.delta)
-        onStreamEvent({ type: 'delta', text: event.delta })
+        if (holdForMusicFactCheck) return
+        pendingSentence += event.delta
+        let boundary
+        while ((boundary = pendingSentence.search(/[。！？!?\n]/u)) !== -1) {
+          const sentence = pendingSentence.slice(0, boundary + 1)
+          if (hasPotentialMusicFactRisk(sentence)) {
+            holdForMusicFactCheck = true
+            break
+          }
+          forwardedChunks.push(sentence)
+          onStreamEvent({ type: 'delta', text: sentence })
+          pendingSentence = pendingSentence.slice(boundary + 1)
+        }
+        if (!holdForMusicFactCheck && hasPotentialMusicFactRisk(pendingSentence)) holdForMusicFactCheck = true
       })
       : await agentLlm(request)
   } catch (cause) {
@@ -564,10 +659,28 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     throw cause
   }
   return {
-    phase, response, chunks,
+    phase, response, chunks, forwardedChunks,
+    streamForwarded: Boolean(onStreamEvent && forwardedChunks.length),
     modelLatencyMs: Date.now() - startedAt,
     ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
   }
+}
+
+function hasPotentialMusicFactRisk(value) {
+  return /《|专辑|新专|新歌|歌曲|歌手|演唱|演绎|发行|发售|发布|上架|上线|(?:19|20)\d{2}年|\d{1,2}月\d{1,2}日/u.test(value)
+}
+
+function shouldBufferMusicFactStream(agentState) {
+  const latest = agentState.userMessage
+  const previousAssistant = agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? ''
+  // 只缓冲明确涉及事实核对的轮次；普通陪伴和主观感受继续实时流式。
+  return isMusicFactCorrection(latest)
+    || /《[^》]+》|(?:谁唱|哪张专辑|发行|发新专|新专辑|新歌|歌手|作品|收录)/u.test(latest)
+    || (extractQuotedMusicTitle(previousAssistant) && /(?:没有|不是|不对|错)/u.test(latest))
+}
+
+function extractQuotedMusicTitle(value) {
+  return /《[^》]+》/u.test(String(value ?? ''))
 }
 
 function compactRetryMessages(messages) {

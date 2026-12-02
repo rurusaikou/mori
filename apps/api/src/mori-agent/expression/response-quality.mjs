@@ -30,7 +30,66 @@ export function playbackFactIssue(response, state) {
   if (claimsPlaybackStarted(value)) {
     return '本轮没有客户端播放动作，回复不能声称已经为用户启动了新音乐'
   }
+  if ((state.playbackState?.availability ?? 'ready') === 'ready'
+    && /(?:系统|目前).{0,12}(?:没有|未设置|缺少).{0,8}(?:授权|权限).{0,8}(?:播放|调用播放)/u.test(value)) {
+    return '当前播放能力为 ready，回复不能声称系统没有播放授权'
+  }
   return null
+}
+
+/**
+ * 只约束最容易损害信任、又能确定性识别的音乐事实。它不是自然语言事实审核器：
+ * 用户原话可以被引用，真实播放/动作对象可以被引用；模型新引入的作品名和未经
+ * Provider 支持的发行动态不能直接成为公开回复。
+ */
+export function musicFactIssue(response, state) {
+  const value = String(response ?? '')
+  const allowedTitles = verifiedMusicTitles(state)
+  const userClaimTitles = new Set(extractWorkTitles(state.userMessage).map(normalizeTitle))
+  const introducedTitles = extractWorkTitles(value).filter((title, index, titles) => {
+    if (allowedTitles.has(normalizeTitle(title))) return false
+    if (userClaimTitles.has(normalizeTitle(title)) && attributesTitleToUser(value, title)) return false
+    return true
+  })
+  if (introducedTitles.length) {
+    return { type: 'UNVERIFIED_MUSIC_ENTITY', titles: introducedTitles }
+  }
+  if (hasUnverifiedPerformerClaim(value, state)) return { type: 'UNVERIFIED_PERFORMER_RELATION' }
+  if (hasMusicReleaseClaim(value) && !hasVerifiedReleaseEvidence(value, state)) return { type: 'UNVERIFIED_RELEASE_CLAIM' }
+  return null
+}
+
+export function isMusicFactCorrection(message) {
+  return /(?:没有|不是|并非).{0,8}(?:这首歌|这张专辑|她的歌|他的歌)|(?:你|刚才).{0,8}(?:说错|搞错|记错|编错)|(?:歌名|歌手|专辑).{0,6}(?:错了|不对)/u.test(String(message ?? ''))
+}
+
+export function safeMusicFactFallback(issue, state, providerAvailability = null) {
+  if (providerAvailability && !providerAvailability.available) return '我现在没有已启用的可靠音乐资料源，暂时无法核实这条信息。'
+  if (issue?.type === 'UNVERIFIED_RELEASE_CLAIM') return '听起来你很期待。不过这个发行消息我现在还没有可靠资料确认，先不替你说成已经确定。'
+  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') return '我刚才想举具体作品，但这些歌名没有可靠依据，我先不乱列。'
+  return '这条音乐信息我现在没有可靠依据，先不说得太确定。'
+}
+
+export function safeMusicFactResponse(response, issue, state, providerAvailability = null) {
+  if (issue?.type !== 'UNVERIFIED_MUSIC_ENTITY' && issue?.type !== 'UNVERIFIED_RELEASE_CLAIM' && issue?.type !== 'UNVERIFIED_PERFORMER_RELATION') {
+    return safeMusicFactFallback(issue, state, providerAvailability)
+  }
+  const titles = new Set((issue.titles ?? []).map(normalizeTitle))
+  const sentences = String(response ?? '').match(/[^。！？!?\n]+[。！？!?\n]?/gu) ?? []
+  const retained = sentences.filter((sentence) => {
+    if (issue.type === 'UNVERIFIED_MUSIC_ENTITY' && extractWorkTitles(sentence).some((title) => titles.has(normalizeTitle(title)))) return false
+    if (issue.type === 'UNVERIFIED_RELEASE_CLAIM' && hasMusicReleaseClaim(sentence)) return false
+    if (issue.type === 'UNVERIFIED_PERFORMER_RELATION' && /(?:演唱(?:了|过)?|演绎(?:了|过)?|唱了|唱过)/u.test(sentence) && hasUnverifiedPerformerClaim(sentence, state)) return false
+    return true
+  }).join('').trim()
+  if (retained && !musicFactIssue(retained, state)) return retained
+  return safeMusicFactFallback(issue, state, providerAvailability)
+}
+
+export function safeMusicCorrectionResponse(previousAssistant = '') {
+  const titles = [...new Set(extractWorkTitles(previousAssistant))]
+  if (titles.length > 1) return `你说得对，我刚才列的歌没有核实。你指的是《${titles[0]}》还是《${titles[1]}》？`
+  return '你说得对，我刚才列歌前没有核实，不该继续凭印象举例。'
 }
 
 export function safePlaybackFallback(issue) {
@@ -66,6 +125,91 @@ function claimsPlaybackStarted(value) {
   if (/(?:没有|没|尚未|还未|还没|不能|无法|并未).{0,12}(?:播放|开始播放)/u.test(value)) return false
   return /(?:已经|已|刚刚)(?:为你|给你|帮你)?(?:播放|放)(?:了|上了|.{1,16}(?:了|起来了))/u.test(value)
     || /(?:已经|已)(?:为你|给你|帮你)?.{0,10}开始播放/u.test(value)
+}
+
+function verifiedMusicTitles(state) {
+  const values = [
+    state.currentTrack?.title,
+    state.playbackState?.currentTrack?.title,
+    state.playbackState?.previousTrack?.title,
+    state.conversationFocus?.title,
+  ]
+  for (const message of state.conversationHistory ?? []) {
+    values.push(message.playbackTrack?.title, message.discussionTrack?.title, message.musicAction?.selectedTrack?.title)
+  }
+  for (const { observation } of state.toolResult?.observations ?? []) {
+    const result = observation?.result
+    const knowledge = result?.knowledge
+    if (knowledge?.outcome === 'found' && knowledge.entityMatched && knowledge.requestedFact?.supported
+      && ['track', 'album'].includes(knowledge.entity?.type) && knowledge.entity?.name) values.push(knowledge.entity.name)
+    if (result?.track?.title) values.push(result.track.title)
+    if (result?.tracks && Array.isArray(result.tracks)) values.push(...result.tracks.map((track) => track?.title))
+  }
+  return new Set(values.filter(Boolean).flatMap((value) => extractWorkTitles(String(value)).length ? extractWorkTitles(String(value)) : [String(value)]).map(normalizeTitle))
+}
+
+function attributesTitleToUser(response, title) {
+  const escaped = title.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  const attribution = new RegExp(`(?:你提到|你说|你听说|你刚才提到|你提及|你认为)[^。！？\\n]{0,32}《${escaped}》`, 'u')
+  return attribution.test(response)
+}
+
+function hasMusicReleaseClaim(value) {
+  return /(?:19|20)\d{2}年.{0,12}(?:发行|发布|发售|推出|上线|上架)|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2}.{0,12}(?:发行|发布|发售|推出|上线|上架)|\d{1,2}月\d{1,2}(?:日|号).{0,12}(?:发行|发布|发售|推出|上线|上架)|(?:明天|后天|即将|马上|近期|最近|本周|这周|下周|今年|今年内).{0,12}(?:发|发行|发布|发售|推出|上线|上架).{0,12}(?:新专|专辑|新歌|单曲)?|(?:新专|专辑|新歌|单曲).{0,12}(?:发行|发布|发售|推出|上线|上架)/u.test(value)
+}
+
+function hasVerifiedReleaseEvidence(value, state) {
+  for (const { observation } of state.toolResult?.observations ?? []) {
+    const knowledge = observation?.result?.knowledge
+    if (knowledge?.outcome !== 'found' || !knowledge.entityMatched || knowledge.requestedFact?.aspect !== 'latest' || !knowledge.requestedFact?.supported) continue
+    const requestedIds = new Set(knowledge.requestedFact.factIds ?? [])
+    const dates = knowledge.facts?.filter((fact) => requestedIds.has(fact.id) && ['announcement_date', 'release_announcement'].includes(fact.predicate) && ['OFFICIAL', 'PRIMARY'].includes(fact.sourceTier)).map((fact) => fact.value) ?? []
+    if (dates.some((date) => dateMatchesResponse(date, value))) return true
+  }
+  return false
+}
+
+function dateMatchesResponse(value, response) {
+  if (typeof value !== 'string') return false
+  if (response.includes(value)) return true
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value)
+  if (!match) return false
+  const [, year, month, day] = match
+  const numericMonth = String(Number(month))
+  const numericDay = String(Number(day))
+  return [`${year}年${numericMonth}月${numericDay}日`, `${numericMonth}月${numericDay}日`, `${numericMonth}月${numericDay}号`].some((date) => response.includes(date))
+}
+
+function hasUnverifiedPerformerClaim(value, state) {
+  if (!/(?:演唱(?:了|过)?|演绎(?:了|过)?|唱了|唱过)/u.test(value)) return false
+  const tracks = verifiedMusicTracks(state)
+  return !tracks.some((track) => track.title && track.artist && value.includes(track.title) && value.includes(track.artist))
+}
+
+function verifiedMusicTracks(state) {
+  const tracks = [state.currentTrack, state.playbackState?.currentTrack, state.playbackState?.previousTrack, state.conversationFocus]
+  for (const message of state.conversationHistory ?? []) {
+    tracks.push(message.playbackTrack, message.discussionTrack)
+    if (message.musicAction?.outcome === 'SUCCESS') tracks.push(message.musicAction.selectedTrack, message.musicAction.observedPlayback?.track)
+  }
+  for (const { observation } of state.toolResult?.observations ?? []) {
+    const result = observation?.result
+    tracks.push(result?.track, ...(Array.isArray(result?.tracks) ? result.tracks : []))
+    const knowledge = result?.knowledge
+    if (knowledge?.outcome === 'found' && knowledge.entityMatched && knowledge.requestedFact?.supported
+      && knowledge.entity?.name && knowledge.facts?.some((fact) => fact.predicate === 'performed_by')) {
+      tracks.push({ title: knowledge.entity.name, artist: knowledge.facts.find((fact) => fact.predicate === 'performed_by')?.value })
+    }
+  }
+  return tracks.filter((track) => typeof track?.title === 'string' && typeof track?.artist === 'string')
+}
+
+function extractWorkTitles(value) {
+  return [...String(value ?? '').matchAll(/《([^》]{1,80})》/gu)].map((match) => match[1].trim()).filter(Boolean)
+}
+
+function normalizeTitle(value) {
+  return String(value ?? '').normalize('NFKC').toLocaleLowerCase('zh-CN').replaceAll(/[\s·・\-—_《》〈〉「」『』]/gu, '')
 }
 
 function isUnsupportedRandomRecommendationExplanation(state, response) {

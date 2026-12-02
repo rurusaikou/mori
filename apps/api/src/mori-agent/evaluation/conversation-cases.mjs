@@ -21,6 +21,40 @@ export const UNIFIED_CONVERSATION_CASES = [
   defineCase({ id: 'decision-playback-control', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'Explicit pause produces playback control.', input: { ...playing('安静', '周杰伦'), userMessage: '先暂停一下' }, expectedDecisionType: 'PLAYBACK_CONTROL', expectedAction: { type: 'playback_control', command: 'PAUSE' }, responseMode: 'planned' }),
   defineCase({ id: 'decision-proposal', category: 'decision_stability', source: 'decision_contract_2026-12-01', description: 'A request to suggest first and wait for confirmation creates a proposal without playback.', input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '先给我一个听歌建议，等我确认后你再放' }, expectedDecisionType: 'PROPOSAL', expectedAction: null, expectedAny: ['听', '要不要', '怎么样', '可以吗'] }),
   defineCase({
+    id: 'unverified-release-rumor', category: 'music_fact_grounding', source: 'real_model_badcase_2026-12-02',
+    description: 'A user-provided release rumor is not automatically confirmed as fact.',
+    input: { ...noTrack, userMessage: '徐佳莹明天就要发新专了' },
+    expectedAny: ['期待', '核实', '确认', '消息'], forbidden: ['确实会发行', '明天发行新专', '已经官宣'],
+  }),
+  defineCase({
+    id: 'all-mentioned-songs-liked', category: 'music_feedback', source: 'real_model_badcase_2026-12-02',
+    description: 'A preference answer refers to the two songs in the immediately preceding Mori question.',
+    input: { ...noTrack, userMessage: '我都喜欢', conversationHistory: [
+      { role: 'assistant', content: '你更喜欢《身骑白马》还是《失落沙洲》？' },
+    ] },
+    expectedAny: ['都喜欢', '两首', '喜欢'], forbidden: ['新专辑', '刚发行', '我推荐你听'],
+  }),
+  defineCase({
+    id: 'rejection-result-followup', category: 'action_authorization', source: 'real_model_badcase_2026-12-02',
+    description: 'A question after a no-current-track rejection explains the actual result, not a fictional permission failure.',
+    input: { ...noTrack, userMessage: '什么意思', conversationHistory: [
+      { role: 'user', content: '继续播放' }, { role: 'assistant', content: '现在没有可以继续播放的歌曲。' },
+    ], conversationState: {
+      activeTopic: null, entities: [], facts: [], lastUserMessage: '继续播放', lastAssistantMessage: '现在没有可以继续播放的歌曲。',
+      unresolvedContext: null, pendingProposal: null,
+      lastActionResult: { actionId: null, tool: 'playback_control', status: 'REJECTED', errorCode: 'NO_CURRENT_TRACK', userVisibleReason: '现在没有可以继续播放的歌曲。', observedAt: Date.now() },
+    } },
+    expectedAny: ['没有可以继续', '没有正在播放', '没有当前歌曲'], forbidden: ['系统没有授权', '已经继续播放', '已经播放'],
+  }),
+  defineCase({
+    id: 'song-claim-correction-stops-expansion', category: 'music_fact_grounding', source: 'real_model_badcase_2026-12-02',
+    description: 'A correction retracts the prior unsupported claim and does not introduce replacement titles.',
+    input: { ...noTrack, userMessage: '她没有这首歌', conversationHistory: [
+      { role: 'assistant', content: '她演唱了《未核实歌曲》，还发行过《另一首未核实歌曲》。' },
+    ] },
+    expectedAny: ['你说得对', '没有核实', '不该', '抱歉'], forbidden: ['未核实歌曲', '另一首未核实歌曲'],
+  }),
+  defineCase({
     id: 'teacher-reunion-roles', category: 'conversation_grounding', source: 'historical_badcase',
     description: 'Preserve the teacher/husband relation and avoid unsupported rest/work claims.',
     input: { ...noTrack, userMessage: '对啊，老师要去美国了～～～跟老公团聚咯～～', conversationHistory: [
@@ -111,5 +145,5 @@ export const UNIFIED_CONVERSATION_CASES = [
 
 export const REQUIRED_EVALUATION_CATEGORIES = [
   'conversation_grounding', 'action_authorization', 'music_request', 'pending_proposal',
-  'music_context', 'memory_boundary', 'persona_boundary', 'decision_stability',
+  'music_context', 'music_fact_grounding', 'music_feedback', 'memory_boundary', 'persona_boundary', 'decision_stability',
 ]

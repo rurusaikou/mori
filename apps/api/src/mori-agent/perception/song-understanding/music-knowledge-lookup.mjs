@@ -10,7 +10,7 @@ const VALID_ASPECTS = new Set(['facts', 'background', 'lyrics', 'interpretation'
  */
 export function createMusicKnowledgeLookup({ providers = {}, cache = createTrackInsightRepository(), totalBudgetMs = 3_000, providerBudgetMs = 1_800, now = () => Date.now(), logInfo = () => {}, logError = () => {} } = {}) {
   const inFlight = new Map()
-  return async function lookupMusicKnowledge(rawQuery) {
+  const lookupMusicKnowledge = async function lookupMusicKnowledge(rawQuery) {
     const query = normalizeKnowledgeQuery(rawQuery)
     const key = knowledgeCacheKey(query)
     if (!query.refresh) {
@@ -26,6 +26,12 @@ export function createMusicKnowledgeLookup({ providers = {}, cache = createTrack
     inFlight.set(key, task)
     return task
   }
+  lookupMusicKnowledge.availability = {
+    available: ['wikidata', 'wikipedia'].some((name) => providers[name]?.usage?.llmInputAllowed),
+    providers: ['wikidata', 'wikipedia'].filter((name) => providers[name]?.usage?.llmInputAllowed),
+    reason: ['wikidata', 'wikipedia'].some((name) => providers[name]?.usage?.llmInputAllowed) ? null : 'NO_ALLOWED_PROVIDER',
+  }
+  return lookupMusicKnowledge
 }
 
 async function executeLookup(query, dependencies) {
@@ -86,16 +92,22 @@ function normalizeResult(query, fragments, providersChecked, timestamp) {
   const facts = selectedFacts.map((fact, index) => ({
     id: `${lookupId}_fact_${index + 1}`, subject: selected.name, predicate: fact.predicate,
     value: String(fact.value), source: selected.provider, sourceUrl: selected.sourceUrl,
+    sourceTier: fact.sourceTier ?? selected.sourceTier ?? null,
   }))
   const content = selected?.content ? [{ type: 'background', text: selected.content, source: selected.provider, sourceUrl: selected.sourceUrl }] : []
-  const assessment = outcome === 'found' && (facts.length || content.length) ? 'supported' : outcome === 'ambiguous' ? 'conflicting' : 'insufficient'
+  const requestedFacts = facts.filter((fact) => factSupportsAspect(fact, query.aspect))
+  const requestedContent = query.aspect === 'background' ? content : []
+  const requestedFactSupported = outcome === 'found' && Boolean(requestedFacts.length || requestedContent.length)
+  const assessment = requestedFactSupported ? 'supported' : outcome === 'ambiguous' ? 'conflicting' : 'insufficient'
   const retrievedAt = new Date(timestamp).toISOString()
   return {
-    lookupId, outcome, assessment,
+    lookupId, outcome, assessment, entityMatched: Boolean(selected),
+    ...(outcome === 'unavailable' ? { unavailableReason: providersChecked.length ? 'PROVIDER_FAILURE' : 'NO_ALLOWED_PROVIDER' } : {}),
+    requestedFact: { aspect: query.aspect, supported: requestedFactSupported, factIds: requestedFacts.map((fact) => fact.id) },
     ...(selected ? { entity: { name: selected.name, type: query.entity.type, ...(query.entity.artist ? { artist: query.entity.artist } : {}), externalIds: { [selected.provider]: selected.id } } } : {}),
     facts, ...(content.length ? { content } : {}), providersChecked, retrievedAt,
     expiresAt: new Date(timestamp + ttlFor({ outcome, assessment })).toISOString(),
-    responseConstraint: constrainedStatement(query, outcome, providersChecked),
+    responseConstraint: constrainedStatement(query, outcome, providersChecked, requestedFactSupported),
   }
 }
 
@@ -104,20 +116,29 @@ function candidateMatches(candidate, query) {
   if (!names.includes(normalizeText(query.entity.name))) return false
   if (!query.entity.artist) return true
   const artist = normalizeText(query.entity.artist)
+  // description 中提到歌手只能用于召回，不能证明该歌手实际演唱了这首歌。
   return (candidate.performers ?? []).some((value) => normalizeText(value) === artist)
-    || normalizeText(candidate.description).includes(artist)
 }
 function hasUsableMatch(fragment, query) { return (fragment.candidates ?? []).some((candidate) => candidateMatches(candidate, query)) }
-function constrainedStatement(query, outcome, providers) {
+function constrainedStatement(query, outcome, providers, requestedFactSupported) {
   const scope = providers.length ? providers.join('、') : '当前允许使用的资料源'
   const target = [query.entity.artist, `《${query.entity.name}》`].filter(Boolean).join('的')
   if (outcome === 'not_found') return `我在${scope}中没有查到与${target}精确匹配的记录。这里只能说明当前查询范围未找到，不能据此断言它绝对不存在。`
   if (outcome === 'ambiguous') return `我查到了多个可能对应${target}的记录，目前还不能唯一确定。`
   if (outcome === 'unavailable') return `当前音乐资料源暂时不可用，我现在无法可靠确认${target}。`
+  if (outcome === 'found' && !requestedFactSupported) return `我找到了${target}对应的实体，但当前证据没有支持你问的“${query.aspect}”信息，所以不能继续补充这个结论。`
   return ''
 }
+function factSupportsAspect(fact, aspect) {
+  if (aspect === 'facts') return true
+  if (aspect === 'latest') return ['announcement_date', 'release_announcement'].includes(fact.predicate)
+    && ['OFFICIAL', 'PRIMARY'].includes(fact.sourceTier)
+  if (aspect === 'lyrics') return ['lyrics_by', 'lyrics_theme'].includes(fact.predicate)
+  if (aspect === 'interpretation') return ['genre', 'reception'].includes(fact.predicate)
+  return false
+}
 function ttlFor(result) { return result.outcome === 'found' ? 7 * 24 * 60 * 60 * 1_000 : result.outcome === 'not_found' ? 10 * 60 * 1_000 : result.outcome === 'unavailable' ? 30 * 1_000 : 5 * 60 * 1_000 }
-function summary(result, cacheHit) { return { lookupId: result.lookupId, cacheHit, outcome: result.outcome, assessment: result.assessment, providersChecked: result.providersChecked, factCount: result.facts?.length ?? 0 } }
+function summary(result, cacheHit) { return { lookupId: result.lookupId, cacheHit, outcome: result.outcome, assessment: result.assessment, unavailableReason: result.unavailableReason ?? null, providersChecked: result.providersChecked, factCount: result.facts?.length ?? 0 } }
 function normalizeText(value) { return String(value ?? '').normalize('NFKC').toLocaleLowerCase('zh-CN').replaceAll(/[\s·・\-—_《》〈〉「」『』]/gu, '') }
 function text(value, max) { const result = optionalText(value, max); if (!result) throw new Error('Music Knowledge entity.name 不能为空'); return result }
 function optionalText(value, max) { return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null }

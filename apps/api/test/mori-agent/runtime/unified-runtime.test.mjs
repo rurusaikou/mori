@@ -16,6 +16,12 @@ const base = {
   ],
   fakeMemory: [{ id: 'moment-1', content: '用户喜欢下课后和老师聊天', context: '日语课' }],
 }
+function assertAction(action, expected) {
+  assert.ok(action && typeof action.actionId === 'string')
+  assert.match(action.actionId, /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu)
+  const { actionId, ...payload } = action
+  assert.deepEqual(payload, expected)
+}
 
 test('unified runtime uses persona context and preserves real conversation roles for direct replies', async () => {
   let request
@@ -40,6 +46,165 @@ test('unified runtime uses persona context and preserves real conversation roles
   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), true)
 })
 
+test('unified runtime does not expose playback controls without a current track', async () => {
+  let request
+  const runtime = createMoriAgent(async (value) => {
+    request = value
+    return { content: '现在没有可以继续的播放内容。', toolCalls: [], model: 'unified-test', tokenUsage: null }
+  }, { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  await runtime.execute({
+    ...base, userMessage: '随便给我放首歌', currentTrack: null,
+    playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' },
+  })
+  assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), false)
+  assert.equal(request.tools.some((tool) => tool.name === 'recommend_music'), true)
+})
+
+test('unified correction retracts the previous claim and does not expand with new titles', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '你说得对，我再推荐《未核实歌曲》和《另一首未核实歌曲》。', toolCalls: [], model: 'unified-test', tokenUsage: null,
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+  const result = await runtime.execute({
+    ...base, userMessage: '她没有这首歌',
+    conversationHistory: [{ role: 'assistant', content: '她演唱了《不存在的歌》', playbackTrack: null, discussionTrack: null }],
+  })
+  assert.match(result.finalResponse, /没有核实/)
+  assert.doesNotMatch(result.finalResponse, /未核实歌曲|不存在的歌/)
+  assert.equal(result.conversationContext.conversationState.retractedFacts.at(-1).statement, '她演唱了《不存在的歌》')
+})
+
+test('unified correction blocks a model-selected music action until the user asks to verify', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '', model: 'unified-test', tokenUsage: null,
+    toolCalls: [{ id: 'recommend-after-correction', name: 'recommend_music', arguments: { query: '', authorizationQuote: '没有这首歌', excludeCurrentTrack: false, authorizationSource: 'CURRENT_TURN', conditions: null } }],
+  }), { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  const result = await runtime.execute({
+    ...base, userMessage: '她没有这首歌',
+    conversationHistory: [{ role: 'assistant', content: '她演唱了《不存在的歌》', playbackTrack: null, discussionTrack: null }],
+  })
+  assert.equal(result.action, undefined)
+  assert.match(result.finalResponse, /没有核实/)
+  assert.equal(result.conversationContext.conversationState.retractedFacts.at(-1).reason, 'user_correction')
+})
+
+test('unified direct replies do not affirm unverified release timing or performer attribution', async () => {
+  const unavailableLookup = Object.assign(async () => { throw new Error('lookup should not be invoked for a direct reply') }, {
+    availability: { available: false, providers: [], reason: 'NO_ALLOWED_PROVIDER' },
+  })
+  const run = (responseText, input) => createMoriAgent(async () => ({
+    content: responseText, toolCalls: [], model: 'unified-test', tokenUsage: null,
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test', musicKnowledgeLookup: unavailableLookup }).execute(input)
+
+  const release = await run('对，她明天确实会发行新专辑。', { ...base, userMessage: '徐佳莹明天就要发新专了' })
+  assert.doesNotMatch(release.finalResponse, /明天|发行新专辑/)
+  assert.match(release.finalResponse, /没有已启用的可靠音乐资料源/)
+
+  const attribution = await run('徐佳莹演唱了《人间》。', {
+    ...base,
+    userMessage: '这首歌是谁唱的？',
+    currentTrack: { uri: 'spotify:track:known', title: '人间', artist: '王菲' },
+    playbackState: { status: 'playing', currentTrack: { uri: 'spotify:track:known', title: '人间', artist: '王菲' } },
+  })
+  assert.doesNotMatch(attribution.finalResponse, /徐佳莹演唱/)
+  assert.match(attribution.finalResponse, /没有已启用的可靠音乐资料源/)
+})
+
+test('a user-mentioned title is not system evidence unless the reply attributes it as a claim', async () => {
+  const run = (responseText) => createMoriAgent(async () => ({
+    content: responseText, toolCalls: [], model: 'unified-test', tokenUsage: null,
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' }).execute({
+    ...base, userMessage: '我听说徐佳莹唱过《人间》',
+  })
+  const asserted = await run('《人间》是徐佳莹的代表作。')
+  const attributed = await run('你提到《人间》，听起来你很喜欢这首歌。')
+  assert.doesNotMatch(asserted.finalResponse, /《人间》是徐佳莹的代表作/)
+  assert.match(attributed.finalResponse, /你提到《人间》/)
+})
+
+test('calendar-date release claims are blocked without evidence and accepted only with official announcement facts', async () => {
+  const unsupported = await createMoriAgent(async () => ({
+    content: '她将于12月3日发布新专。', toolCalls: [], model: 'unified-test', tokenUsage: null,
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' }).execute({
+    ...base, userMessage: '她的新专什么时候发布？',
+  })
+  assert.doesNotMatch(unsupported.finalResponse, /12月3日|发布新专/)
+
+  let calls = 0
+  const supported = await createMoriAgent(async () => {
+    calls += 1
+    if (calls === 1) return {
+      content: '', model: 'unified-test', tokenUsage: null,
+      toolCalls: [{ id: 'release-lookup', name: 'get_track_insight', arguments: { entity: { type: 'artist', name: '测试歌手' }, aspect: 'latest' } }],
+    }
+    return { content: '官方公告显示，新专将于12月3日发布。', toolCalls: [], model: 'unified-test', tokenUsage: null }
+  }, {
+    runtime: 'unified', persona: 'Mori Persona', logSource: 'test',
+    musicKnowledgeLookup: async () => ({
+      lookupId: 'official-release', outcome: 'found', assessment: 'supported', entityMatched: true,
+      entity: { name: '测试歌手', type: 'artist' },
+      requestedFact: { aspect: 'latest', supported: true, factIds: ['announcement-1'] },
+      facts: [{ id: 'announcement-1', predicate: 'announcement_date', value: '2026-12-03', sourceTier: 'OFFICIAL', source: 'official-site', sourceUrl: 'https://example.test/announcement' }],
+      providersChecked: ['official-site'], retrievedAt: new Date().toISOString(), responseConstraint: '',
+    }),
+  }).execute({ ...base, userMessage: '测试歌手的新专什么时候发布？' })
+  assert.match(supported.finalResponse, /12月3日/)
+})
+
+test('unified direct music facts are held until checked and unsupported titles never stream', async () => {
+  const agentLlm = async () => { throw new Error('stream path expected') }
+  agentLlm.stream = async (_request, onEvent) => {
+    onEvent({ type: 'text_delta', delta: '这位歌手的作品包括' })
+    onEvent({ type: 'text_delta', delta: '《未核实歌曲》。' })
+    return { content: '这位歌手的作品包括《未核实歌曲》。', toolCalls: [], model: 'stream-model', tokenUsage: null }
+  }
+  const runtime = createMoriAgent(agentLlm, { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+  const events = []
+  const result = await runtime.execute({ ...base, userMessage: '今天心情不错' }, { onStreamEvent: (event) => events.push(event) })
+  assert.doesNotMatch(events.map((event) => event.text ?? '').join(''), /未核实歌曲/)
+  assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
+})
+
+test('music fact gate preserves safe conversation sentences around an unsupported title', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '原来是这样呀！老师能和老公团聚，听起来很开心。《未核实歌曲》是她最有名的作品。',
+    toolCalls: [], model: 'unified-test', tokenUsage: null,
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
+  const result = await runtime.execute({ ...base, userMessage: '老师要去美国和老公团聚' })
+  assert.match(result.finalResponse, /老师能和老公团聚/)
+  assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
+})
+
+test('unified read-only Tool final response cannot introduce an unsupported work title', async () => {
+  let calls = 0
+  const runtime = createMoriAgent(async () => {
+    calls += 1
+    if (calls === 1) return {
+      content: '', model: 'unified-test', tokenUsage: null,
+      toolCalls: [{ id: 'track-insight', name: 'get_track_insight', arguments: { entity: { type: 'artist', name: '徐佳莹' }, aspect: 'facts' } }],
+    }
+    return { content: '她演唱了《未核实歌曲》。', toolCalls: [], model: 'unified-test', tokenUsage: null }
+  }, {
+    runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test',
+    musicKnowledgeLookup: async () => ({ lookupId: 'lookup-empty', outcome: 'unavailable', assessment: 'insufficient', entityMatched: false, requestedFact: { aspect: 'facts', supported: false, factIds: [] }, facts: [], providersChecked: [], retrievedAt: new Date().toISOString(), unavailableReason: 'NO_ALLOWED_PROVIDER' }),
+  })
+  const result = await runtime.execute({ ...base, userMessage: '她有哪些代表作？' })
+  assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
+  assert.match(result.finalResponse, /可靠依据|确认/)
+})
+
+test('unified proposal text cannot smuggle an unsupported work title to the user', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '', model: 'unified-test', tokenUsage: null,
+    toolCalls: [{ id: 'proposal', name: 'propose_music', arguments: {
+      query: '徐佳莹', response: '要不要听听她的《未核实歌曲》？', conditions: null,
+    } }],
+  }), { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  const result = await runtime.execute({ ...base, userMessage: '先给我一个听歌建议，等我确认后你再放' })
+  assert.equal(result.action, undefined)
+  assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
+  assert.match(result.finalResponse, /没有可靠依据/)
+})
+
 test('unified runtime forwards direct response deltas to the stream callback', async () => {
   const agentLlm = async () => { throw new Error('stream path expected') }
   agentLlm.stream = async (_request, onEvent) => {
@@ -52,7 +217,7 @@ test('unified runtime forwards direct response deltas to the stream callback', a
   const result = await runtime.execute(base, { onStreamEvent: (event) => events.push(event) })
 
   assert.equal(result.finalResponse, '你好，我在。')
-  assert.deepEqual(events, [{ type: 'delta', text: '你好，' }, { type: 'delta', text: '我在。' }])
+  assert.deepEqual(events, [{ type: 'delta', text: '你好，我在。' }])
 })
 
 test('unified runtime keeps Trace steps without duplicating them as capability log stages', async () => {
@@ -139,6 +304,66 @@ test('Context Builder keeps retracted assistant music claims out of later model 
   })
   assert.equal(context.messages[1].content, '[上一条回复中的音乐事实已撤回，不得引用]')
   assert.match(context.messages[0].content, /已撤回音乐陈述/)
+})
+
+test('Context Builder carries the terminal action result and exact user-visible reply into the next turn', () => {
+  const context = buildMoriContext({
+    persona: 'Persona',
+    state: {
+      ...base,
+      conversationState: {
+        ...base.conversationState,
+        lastActionResult: {
+          actionId: null, tool: 'playback_control', status: 'REJECTED', errorCode: 'NO_CURRENT_TRACK',
+          userVisibleReason: '这次没有发出音乐操作。', observedAt: Date.now(),
+        },
+      },
+      conversationHistory: [{
+        role: 'assistant', content: '这次没有找到你想听的歌曲。', playbackTrack: null, discussionTrack: null,
+        musicAction: {
+          actionId: 'action-1', type: 'music_request', policyStatus: 'AUTHORIZED', lifecycle: 'SETTLED',
+          intent: 'SEARCH', query: '不存在的歌', outcome: 'NO_MATCH', errorCode: undefined,
+          userVisibleReason: '这次没有找到你想听的歌曲。', selectedTrack: null, observedPlayback: null,
+        },
+      }],
+    },
+    relevantMemory: { matches: [], tasteProfile: [], associations: [] },
+  })
+  assert.match(context.messages[0].content, /Action action-1/)
+  assert.match(context.messages[0].content, /生命周期=SETTLED/)
+  assert.match(context.messages[0].content, /业务结果=NO_MATCH/)
+  assert.match(context.messages[0].content, /该动作用户看到的结果：这次没有找到你想听的歌曲。/)
+  assert.match(context.messages[0].content, /最近动作结果：Action 未创建；Tool=playback_control；状态=REJECTED；业务结果=—；错误码=NO_CURRENT_TRACK/)
+})
+
+test('unified rejected controls persist the actual rejection for the next turn', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '', model: 'unified-test', tokenUsage: null,
+    toolCalls: [{ id: 'resume-without-track', name: 'playback_control', arguments: { command: 'RESUME', authorizationQuote: '继续播放' } }],
+  }), { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  const result = await runtime.execute({
+    ...base, userMessage: '继续播放', currentTrack: null,
+    playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' },
+  })
+  assert.equal(result.action, undefined)
+  assert.equal(result.conversationContext.conversationState.lastActionResult.status, 'REJECTED')
+  assert.equal(result.conversationContext.conversationState.lastActionResult.errorCode, 'NO_CURRENT_TRACK')
+  assert.ok(result.conversationContext.conversationState.lastActionResult.actionId)
+  assert.match(result.finalResponse, /没有正在使用的歌曲/)
+})
+
+test('hidden playback controls still reach Policy and report NO_CURRENT_TRACK', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '', model: 'unified-test', tokenUsage: null,
+    toolCalls: [{ id: 'hidden-resume', name: 'playback_control', arguments: { command: 'RESUME', authorizationQuote: '继续播放' } }],
+  }), { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test' })
+  const result = await runtime.execute({
+    ...base, userMessage: '继续播放', currentTrack: null,
+    playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' },
+  })
+  assert.equal(result.action, undefined)
+  assert.equal(result.conversationContext.conversationState.lastActionResult.errorCode, 'NO_CURRENT_TRACK')
+  assert.match(result.finalResponse, /没有正在使用的歌曲/)
 })
 
 test('unified runtime allows one read-only tool and feeds its observation back as a tool message', async () => {
@@ -350,7 +575,7 @@ test('unified runtime gates playback action and routes the approved action to Ex
   })
 
   assert.equal(authorizationCalls, 0)
-  assert.deepEqual(result.action, { type: 'playback_control', command: 'PAUSE' })
+  assertAction(result.action, { type: 'playback_control', command: 'PAUSE' })
   assert.equal(result.success, true)
   assert.equal(result.finalResponse, '好，我先试着暂停，等播放器确认一下。')
 })
@@ -375,7 +600,7 @@ test('unified runtime authorizes search and returns the existing Extension music
   })
   const result = await runtime.execute({ ...base, userMessage: '我想听言不由衷' })
 
-  assert.deepEqual(result.action, { type: 'music_request', intent: 'SEARCH', query: '言不由衷', excludeUris: [] })
+  assertAction(result.action, { type: 'music_request', intent: 'SEARCH', query: '言不由衷', excludeUris: [] })
   assert.equal(result.finalResponse, '我先把这个选歌请求交给播放器，等实际找到后再告诉你具体是哪一首。')
 })
 
@@ -399,7 +624,7 @@ test('P0 pending client action ends after one conversation-model call without a 
   const result = await runtime.execute({ ...base, userMessage: '暂停一下', conversationHistory: [] })
 
   assert.equal(agentCalls, 1)
-  assert.deepEqual(result.action, { type: 'playback_control', command: 'PAUSE' })
+  assertAction(result.action, { type: 'playback_control', command: 'PAUSE' })
   assert.equal(result.finalResponse, '好，我先试着暂停，等播放器确认一下。')
 })
 
@@ -539,7 +764,7 @@ for (const [userMessage, command] of [['先别让音乐响了', 'PAUSE'], ['接�
     }, { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', logSource: 'test', actionAuthorizationLlm: async () => { throw new Error('重复语义调用') } })
     const result = await runtime.execute({ ...base, userMessage })
     assert.equal(result.success, true, result.error)
-    assert.deepEqual(result.action, { type: 'playback_control', command })
+    assertAction(result.action, { type: 'playback_control', command })
     assert.equal(calls, 1)
     assert.equal(result.meta.modelCalls, 1)
   })
