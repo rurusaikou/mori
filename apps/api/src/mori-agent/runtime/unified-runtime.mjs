@@ -10,7 +10,7 @@ import { capabilityStage } from '../shared/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../expression/prompts.mjs'
 import {
   isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
-  safeMusicFactFallback, safePlaybackFallback,
+  safePlaybackFallback,
 } from '../expression/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
@@ -66,8 +66,6 @@ const TOOL_PARAMETERS = {
     }, required: ['query', 'response', 'conditions'], additionalProperties: false,
   },
 }
-
-
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -313,7 +311,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         let args = call.arguments
         let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args)
         let observation
-        if (correction) {
+        // 纠错轮次禁止继续搜索、推荐或播放，但显式 refresh 的知识读取正是纠错闭环，
+        // 必须允许它到达 Lookup；否则后面的核实与撤回逻辑永远不可达。
+        const verifiesCorrection = correction
+          && call.name === 'get_track_insight'
+          && args?.refresh === true
+          && args?.entity
+        if (correction && !verifiesCorrection) {
           observation = { ok: false, error: '用户正在纠正上一轮音乐事实；已停止本轮工具调用，等待明确核实请求' }
           actionRejection ??= { status: 'REJECTED', code: 'USER_CORRECTION_HOLD', reason: observation.error, actionId: actionCandidateId }
           capabilityStage(logRun, 'agent_music_fact_expansion_stopped', { tool: call.name, reason: observation.error })
@@ -458,7 +462,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const plannedResponse = action ? safeToolResponse(actionResult, '') : null
       const proposalResponse = proposal ? state.firstResponse.toolCalls.find((call) => call.name === 'propose_music')?.arguments.response.trim() : null
       // 拒绝的副作用不进入自由收尾模型，避免用语言承诺一个不存在的客户端动作。
-      const immediateCandidate = correction ? safeMusicCorrectionResponse(previousAssistant)
+      const correctionWasVerified = correction && observations.some(({ call, observation }) =>
+        call.name === 'get_track_insight' && call.arguments?.refresh === true && observation.ok)
+      const immediateCandidate = correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant)
         : proposalRejection ? safeMusicFactResponse(proposalResponse ?? '', proposalRejection, state.agentState, options.musicKnowledgeLookup?.availability)
           : plannedResponse ?? (proposalResponse ? safePublicReply(proposalResponse) : null) ?? feedbackResponse ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
       const immediateIssue = correction ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
@@ -499,8 +505,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         phase: 'read_only_tool_final_response', modelCalls: logRun.modelCalls,
         messageCount: state.messages.length, maxTokens: request.maxTokens,
       })
-      // Read-only Tool answers stream live too; the final validator can reset and replace them.
-      const chunks = []
+      // 读取结果可能包含外部音乐事实，必须等完整回复通过事实门后再一次性发出；
+      // 这里仍记录真实 TTFT，但不把未经校验的 delta 提前展示给用户。
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
         ? await agentLlm.stream(request, (event) => {
           if (event.type === 'text_delta') {
@@ -510,7 +516,6 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                 phase: 'read_only_tool_final_response', ttftMs: firstDeltaAt - modelStartedAt,
               })
             }
-            chunks.push(event.delta)
           }
         })
         : await agentLlm(request)
@@ -527,7 +532,11 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         ? final.content.trim()
         : '我拿到的信息还没有整理成可靠的回答。你可以再问我一次。'
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
-      const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
+      const hasVerifiedCorrectionLookup = state.toolResult?.observations?.some(({ call, observation }) =>
+        call.name === 'get_track_insight' && call.arguments?.refresh === true && observation.ok)
+      // 成功刷新查询后应基于真实 Observation 回答；只有没有核实结果的纯纠错轮次
+      // 才使用确定性承认文案，避免再次扩写未经验证的音乐事实。
+      const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage) && !hasVerifiedCorrectionLookup)
       const playbackIssue = playbackFactIssue(candidate, state.agentState)
       const knowledgeIssue = correction ? null : musicFactIssue(candidate, { ...state.agentState, toolResult: state.toolResult })
       const modelFinalResponse = correction ? safeMusicCorrectionResponse(previousAssistant)
@@ -666,7 +675,6 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
   }
   return {
     phase, response, chunks, forwardedChunks,
-    streamForwarded: Boolean(onStreamEvent && forwardedChunks.length),
     modelLatencyMs: Date.now() - startedAt,
     ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
   }

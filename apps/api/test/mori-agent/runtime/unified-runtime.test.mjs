@@ -89,6 +89,43 @@ test('unified correction blocks a model-selected music action until the user ask
   assert.equal(result.conversationContext.conversationState.retractedFacts.at(-1).reason, 'user_correction')
 })
 
+test('unified correction allows an explicit refresh lookup and answers from its constrained result', async () => {
+  const requests = []
+  let lookupCalls = 0
+  const runtime = createMoriAgent(async (request) => {
+    requests.push(request)
+    if (requests.length === 1) return {
+      content: '', model: 'unified-test', tokenUsage: null,
+      toolCalls: [{ id: 'verify-correction', name: 'get_track_insight', arguments: {
+        entity: { type: 'track', name: '不存在的歌', artist: '徐佳莹' }, aspect: 'facts', refresh: true,
+      } }],
+    }
+    return { content: '你说得对，徐佳莹确实没有这首歌。', toolCalls: [], model: 'unified-test', tokenUsage: null }
+  }, {
+    runtime: 'unified', persona: 'Mori Persona', logSource: 'test',
+    musicKnowledgeLookup: async (query) => {
+      lookupCalls += 1
+      assert.equal(query.refresh, true)
+      return {
+        lookupId: 'correction-lookup', outcome: 'not_found', assessment: 'insufficient', facts: [],
+        providersChecked: ['wikidata'], retrievedAt: new Date().toISOString(),
+        responseConstraint: '我在Wikidata中没有查到与徐佳莹的《不存在的歌》精确匹配的记录。这里只能说明当前查询范围未找到，不能据此断言它绝对不存在。',
+      }
+    },
+  })
+  const result = await runtime.execute({
+    ...base, userMessage: '她没有这首歌，你重新核实一下',
+    conversationHistory: [{ role: 'assistant', content: '徐佳莹演唱了《不存在的歌》。', playbackTrack: null, discussionTrack: null }],
+  })
+
+  assert.equal(result.success, true, result.error)
+  assert.equal(requests.length, 2)
+  assert.equal(lookupCalls, 1)
+  assert.match(result.finalResponse, /当前查询范围未找到/)
+  assert.doesNotMatch(result.finalResponse, /确实没有/)
+  assert.equal(result.conversationContext.conversationState.retractedFacts.at(-1).statement, '徐佳莹演唱了《不存在的歌》。')
+})
+
 test('unified direct replies do not affirm unverified release timing or performer attribution', async () => {
   const unavailableLookup = Object.assign(async () => { throw new Error('lookup should not be invoked for a direct reply') }, {
     availability: { available: false, providers: [], reason: 'NO_ALLOWED_PROVIDER' },

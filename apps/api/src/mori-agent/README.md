@@ -31,7 +31,7 @@ mori-agent/
 │   ├── graph-nodes.mjs         # 现有领域函数的 Node Wrapper
 │   ├── mori-graph-runtime.mjs  # LangGraph Edge 与执行
 │   ├── mori-runtime.mjs        # 迁移期 Legacy Runtime
-│   ├── unified-runtime.mjs     # 原生 Tool Calling + Streaming 实验 Runtime
+│   ├── unified-runtime.mjs     # 默认原生 Tool Calling + Streaming Runtime
 │   └── runtime-support.mjs     # 三种 Runtime 的共享领域契约
 ├── shared/                     # LLM、Schema、Logger 等无主体语义基础设施
 ├── lab/                        # Capability 开发调试页，不进入正式产品
@@ -72,6 +72,8 @@ State validation + Context Preparation
 正式 `/agent/run` 默认使用 Unified Runtime。`MORI_AGENT_RUNTIME=graph` 和 `MORI_AGENT_RUNTIME=legacy` 仅用于显式人工回退，并继续使用各自的 Structured Understanding 链。Unified 的客户端动作分支只调用一次 Conversation Model：Tool 返回 `PENDING` 后直接流式输出确定性 planned response，不再调用无真实观察可总结的 Final Response Model；读取型 Tool 仍会把真实观察返回 Agent 继续回答。Unified Agent 拥有唯一语义决策权，Policy 只校验参数、Evidence、权限与状态前置条件。
 
 音乐知识沿用读取型 `get_track_insight`。无参数时保留原来的当前/目标歌曲理解兼容路径；携带明确 `entity` 时进入确定性的 Provider → Lookup → Cache 路径，Lookup 内部不调用 Song Understanding LLM。外部结果只有在数据用途明确放行后才会进入 Unified 最终回复；`not_found`、`unavailable` 和 `ambiguous` 保持不同语义。
+
+音乐事实纠错时，Runtime 会停止新的搜索、推荐和播放扩写，但允许显式实体且 `refresh=true` 的 `get_track_insight` 进入只读 Lookup。刷新结果必须经过范围化约束后回复，不能把单一来源的 `not_found` 扩大成“作品绝对不存在”。
 
 Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写入 `conversationState.pendingProposal`。该提议只对紧邻的下一条用户回复有效：接受后转为动作，拒绝、转移话题、读取其他信息或 Tool 校验失败后均清除。`propose_music.response` 必须是等待确认的问句，不得声称已经播放。
 

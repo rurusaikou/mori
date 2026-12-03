@@ -203,10 +203,17 @@ export class MusicController {
     const startedAt = this.#playRequestStartedAt
     const deadline = Date.now() + timeoutMs
     let last: Awaited<ReturnType<MusicController['observePlayback']>> = null
-    const hostMatch = () => requestVersion === this.#playRequestVersion
-      && this.#lastHostObservation?.observedAt >= startedAt
-      && this.#lastHostObservation?.track?.uri === uri && this.#lastHostObservation.isPlaying
-      ? this.#lastHostObservation : null
+    const hostMatch = () => {
+      // Capture one observation snapshot: host callbacks may replace the field while an async
+      // confirmation loop is running, and every predicate must describe the same observation.
+      const observation = this.#lastHostObservation
+      return requestVersion === this.#playRequestVersion
+        && observation != null
+        && observation.observedAt >= startedAt
+        && observation.track?.uri === uri
+        && observation.isPlaying
+        ? observation : null
+    }
     do {
       if (requestVersion !== this.#playRequestVersion) return null
       const host = hostMatch()
