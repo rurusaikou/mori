@@ -8,7 +8,13 @@ export function evaluateConversationCase(testCase, result) {
   evaluateAction(testCase.expectedAction, result?.action ?? null, issues)
   evaluateDecisionType(testCase.expectedDecisionType, result, issues)
   if (testCase.responseMode === 'planned' && result?.action && !result?.meta?.runId) issues.push('planned action is missing run identity')
-  return { id: testCase.id, category: testCase.category, severity: testCase.severity, passed: issues.length === 0, issues, response, action: result?.action ?? null, latencyMs: result?.meta?.latency ?? null }
+  return {
+    id: testCase.id, category: testCase.category, severity: testCase.severity,
+    runtimeStatus: result?.success ? 'SUCCESS' : 'FAILED',
+    taskStatus: issues.length === 0 ? 'SUCCESS' : 'FAILED',
+    passed: issues.length === 0, issues, response,
+    action: result?.action ?? null, latencyMs: result?.meta?.latency ?? null,
+  }
 }
 
 function evaluateDecisionType(expected, result, issues) {

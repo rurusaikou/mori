@@ -38,7 +38,8 @@ export function playbackFactIssue(response, state) {
 }
 
 /**
- * 只约束最容易损害信任、又能确定性识别的音乐事实。它不是自然语言事实审核器：
+ * Music Evidence Guard：只报告最容易损害信任、又能确定性识别的证据越界。
+ * 它不是自然语言事实验证器，也不负责决定 Tool、撤销 Action 或判断任务是否完成：
  * 用户原话可以被引用，真实播放/动作对象可以被引用；模型新引入的作品名和未经
  * Provider 支持的发行动态不能直接成为公开回复。
  */
@@ -63,17 +64,36 @@ export function isMusicFactCorrection(message) {
   return /(?:没有|不是|并非).{0,8}(?:这首歌|这张专辑|她的歌|他的歌)|(?:你|刚才).{0,8}(?:说错|搞错|记错|编错)|(?:歌名|歌手|专辑).{0,6}(?:错了|不对)/u.test(String(message ?? ''))
 }
 
-export function safeMusicFactFallback(issue, state, providerAvailability = null) {
-  if (providerAvailability && !providerAvailability.available) return '我现在没有已启用的可靠音乐资料源，暂时无法核实这条信息。'
+export function safeMusicFactResponse(_response, issue, state, providerAvailability = null) {
+  // Do not attempt string surgery on an unsafe answer: later sentences may still depend on the
+  // unsupported entity. Rebuild the smallest path-appropriate response from trusted state.
   if (issue?.type === 'UNVERIFIED_RELEASE_CLAIM') return '听起来你很期待。不过这个发行消息我现在还没有可靠资料确认，先不替你说成已经确定。'
+  // Knowledge Provider 的可用性只影响知识问题。普通聊天和听歌请求不能因为知识源
+  // 关闭而退化成系统错误提示。
+  if (isKnowledgeQuestion(state?.userMessage) && providerAvailability && !providerAvailability.available) {
+    return '这部分音乐资料我现在还没有可靠来源可以核实，所以先不凭印象回答。'
+  }
+  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY' && isListeningRequest(state?.userMessage)) {
+    return '我刚才没有发出选歌动作，也不该用没核实的歌名代替。'
+  }
+  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY' && isShortEmotionalExpression(state?.userMessage)) {
+    return '好，我陪你慢慢缓一会儿。'
+  }
   if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') return '我刚才想举具体作品，但这些歌名没有可靠依据，我先不乱列。'
   return '这条音乐信息我现在没有可靠依据，先不说得太确定。'
 }
 
-export function safeMusicFactResponse(response, issue, state, providerAvailability = null) {
-  // A sentence without a title may still refer to the unverified entity or claim playback.
-  // Do not expose dependent fragments as if the original reply were verified.
-  return safeMusicFactFallback(issue, state, providerAvailability)
+function isKnowledgeQuestion(value) {
+  return /(?:谁唱|哪张专辑|什么时候|何时|发行|创作|为什么写|歌词|讲了什么|背景|资料|新专|新歌|作品有哪些)/u.test(String(value ?? ''))
+}
+
+function isListeningRequest(value) {
+  return /(?:想听|放一首|播一首|来一首|换一首|其他歌|别的歌|继续听|选一首|推荐一首)/u.test(String(value ?? ''))
+}
+
+function isShortEmotionalExpression(value) {
+  const text = String(value ?? '').trim()
+  return text.length <= 20 && /(?:治愈|难过|孤独|累|迷茫|烦|开心|放松|安静)/u.test(text)
 }
 
 export function safeMusicCorrectionResponse() {

@@ -25,10 +25,13 @@ test('rubric distinguishes chat, search, recommend, playback control, and propos
   const proposal = UNIFIED_CONVERSATION_CASES.find((item) => item.id === 'decision-proposal')
   const wrong = evaluateConversationCase(proposal, { success: true, finalResponse: '可以听点轻松的。', conversationContext: { conversationState: { pendingProposal: null } } })
   assert.equal(wrong.passed, false)
+  assert.equal(wrong.runtimeStatus, 'SUCCESS')
+  assert.equal(wrong.taskStatus, 'FAILED')
   assert.ok(wrong.issues.some((issue) => issue.includes('decision type')))
 
   const correct = evaluateConversationCase(proposal, { success: true, finalResponse: '要不要听点轻松的？', conversationContext: { conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻松', status: 'AWAITING_CONFIRMATION' } } } })
   assert.equal(correct.passed, true)
+  assert.equal(correct.taskStatus, 'SUCCESS')
 })
 
 test('rubric rejects unsupported claims without pretending to prove semantic correctness', () => {

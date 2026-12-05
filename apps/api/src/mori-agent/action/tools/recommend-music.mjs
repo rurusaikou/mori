@@ -5,7 +5,7 @@
 export function createRecommendMusicTool() {
   return {
     name: 'recommend_music',
-    description: '用户想开始听歌或换一首，但没有指定唯一歌曲时，从可用曲库中选择并播放一首；包括随便/随机来一首、按心情场景选歌、想听别的歌。不是当前队列的“下一首”控制',
+    description: '用户想开始听歌或换一首且未指定唯一歌曲时使用：包括按歌手或专辑选歌、继续听当前歌手的其他歌曲、按偏好/心情/场景选歌、随机来一首。不是音乐知识查询，也不是沿当前队列移动到下一首',
     async execute(args) {
       return {
         status: 'PENDING',
