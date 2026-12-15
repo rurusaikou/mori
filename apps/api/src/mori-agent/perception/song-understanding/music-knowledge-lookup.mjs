@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createTrackInsightRepository } from './insight-repository.mjs'
+import { musicKnowledgeProviderAvailability, supportedKnowledgeAspects } from './providers.mjs'
 
 const VALID_TYPES = new Set(['artist', 'track', 'album'])
-const VALID_ASPECTS = new Set(['facts', 'background', 'lyrics', 'interpretation', 'latest'])
+// 这些是协议能识别的请求维度，不等于当前 Provider 已支持；真实能力必须读取
+// supportedKnowledgeAspects，未接数据源的维度返回 UNSUPPORTED_ASPECT。
+const KNOWN_ASPECTS = new Set(['facts', 'background', 'lyrics', 'interpretation', 'latest'])
 
 /**
  * 一个确定性的 Knowledge Lookup：Cache First、最多一个主 Provider 和一个补充 Provider，
@@ -26,17 +29,19 @@ export function createMusicKnowledgeLookup({ providers = {}, cache = createTrack
     inFlight.set(key, task)
     return task
   }
-  lookupMusicKnowledge.availability = {
-    available: ['wikidata', 'wikipedia'].some((name) => providers[name]?.usage?.llmInputAllowed),
-    providers: ['wikidata', 'wikipedia'].filter((name) => providers[name]?.usage?.llmInputAllowed),
-    reason: ['wikidata', 'wikipedia'].some((name) => providers[name]?.usage?.llmInputAllowed) ? null : 'NO_ALLOWED_PROVIDER',
-  }
+  // Tool 注册、启动日志与 Lookup 必须读取同一份能力摘要；不能因为依赖对象存在
+  // 就把未授权 Provider 或尚无数据源的 aspect 暴露给模型。
+  lookupMusicKnowledge.availability = musicKnowledgeProviderAvailability(providers)
   return lookupMusicKnowledge
 }
 
 async function executeLookup(query, dependencies) {
   const { providers, cache, key, totalBudgetMs, providerBudgetMs, now, logInfo, logError } = dependencies
   const started = now()
+  // Provider 能力只在一个函数中定义，Tool Schema、启动日志与运行时校验必须共享
+  // 同一结果，避免文档宣称支持某个 aspect、实际却没有任何数据源。
+  const supportedAspects = supportedKnowledgeAspects(providers)
+  if (supportedAspects.length && !supportedAspects.includes(query.aspect)) return unsupportedAspectResult(query, supportedAspects, now())
   const deadline = started + totalBudgetMs
   const providerOrder = query.aspect === 'background' ? ['wikipedia', 'wikidata'] : ['wikidata', 'wikipedia']
   const checked = []
@@ -63,12 +68,24 @@ async function executeLookup(query, dependencies) {
   return { ...result, cacheHit: false, retrievalLatencyMs: now() - started }
 }
 
+function unsupportedAspectResult(query, supportedAspects, timestamp) {
+  const retrievedAt = new Date(timestamp).toISOString()
+  return {
+    lookupId: `lookup_${randomUUID()}`, outcome: 'unavailable', assessment: 'insufficient', entityMatched: false,
+    unavailableReason: 'UNSUPPORTED_ASPECT', requestedFact: { aspect: query.aspect, supported: false, factIds: [] },
+    facts: [], providersChecked: [], supportedAspects, retrievedAt,
+    expiresAt: new Date(timestamp + 30_000).toISOString(),
+    responseConstraint: `当前音乐知识源不支持“${query.aspect}”信息；已支持范围：${supportedAspects.join('、') || '无'}。`,
+    cacheHit: false, retrievalLatencyMs: 0,
+  }
+}
+
 export function normalizeKnowledgeQuery(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Music Knowledge query 必须是对象')
   const entity = value.entity
   if (!entity || typeof entity !== 'object' || !VALID_TYPES.has(entity.type)) throw new Error('Music Knowledge entity.type 无效')
   const name = text(entity.name, 160)
-  const aspect = VALID_ASPECTS.has(value.aspect) ? value.aspect : 'facts'
+  const aspect = KNOWN_ASPECTS.has(value.aspect) ? value.aspect : 'facts'
   return {
     entity: { type: entity.type, name, ...(optionalText(entity.artist, 120) ? { artist: optionalText(entity.artist, 120) } : {}), ...(optionalText(entity.version, 80) ? { version: optionalText(entity.version, 80) } : {}) },
     aspect, refresh: value.refresh === true,
@@ -83,16 +100,24 @@ export function knowledgeCacheKey(query) {
 function normalizeResult(query, fragments, providersChecked, timestamp) {
   const candidates = fragments.flatMap((fragment) => (fragment.candidates ?? []).map((candidate) => ({ ...candidate, provider: fragment.provider })))
   const matches = candidates.filter((candidate) => candidateMatches(candidate, query))
-  const selected = matches.length === 1 ? matches[0] : null
+  const identity = matches.length === 1 ? matches[0] : null
+  // Wikipedia Search 本身没有可靠 performer 关系。背景查询先用 Wikidata 确认
+  // “歌曲—歌手”身份，再允许同名 Wikipedia 页面提供内容，避免永远匹配失败，
+  // 同时也不把 description 中偶然出现的歌手名当作身份依据。
+  const background = query.aspect === 'background' && identity
+    ? candidates.find((candidate) => candidate.provider === 'wikipedia' && sameCandidateName(candidate, identity))
+    : null
+  const selected = background ?? identity
   const outcome = selected ? 'found' : matches.length > 1 ? 'ambiguous'
     : !providersChecked.length || fragments.some((fragment) => fragment.outcome === 'unavailable') && !candidates.length ? 'unavailable'
       : 'not_found'
   const lookupId = `lookup_${randomUUID()}`
-  const selectedFacts = selected ? [{ predicate: 'identity', value: selected.description || selected.name }, ...(selected.facts ?? [])] : []
+  const factSource = identity ?? selected
+  const selectedFacts = factSource ? [{ predicate: 'identity', value: factSource.description || factSource.name }, ...(factSource.facts ?? [])] : []
   const facts = selectedFacts.map((fact, index) => ({
     id: `${lookupId}_fact_${index + 1}`, subject: selected.name, predicate: fact.predicate,
-    value: String(fact.value), source: selected.provider, sourceUrl: selected.sourceUrl,
-    sourceTier: fact.sourceTier ?? selected.sourceTier ?? null,
+    value: String(fact.value), source: factSource.provider, sourceUrl: factSource.sourceUrl,
+    sourceTier: fact.sourceTier ?? factSource.sourceTier ?? null,
   }))
   const content = selected?.content ? [{ type: 'background', text: selected.content, source: selected.provider, sourceUrl: selected.sourceUrl }] : []
   const requestedFacts = facts.filter((fact) => factSupportsAspect(fact, query.aspect))
@@ -104,11 +129,17 @@ function normalizeResult(query, fragments, providersChecked, timestamp) {
     lookupId, outcome, assessment, entityMatched: Boolean(selected),
     ...(outcome === 'unavailable' ? { unavailableReason: providersChecked.length ? 'PROVIDER_FAILURE' : 'NO_ALLOWED_PROVIDER' } : {}),
     requestedFact: { aspect: query.aspect, supported: requestedFactSupported, factIds: requestedFacts.map((fact) => fact.id) },
-    ...(selected ? { entity: { name: selected.name, type: query.entity.type, ...(query.entity.artist ? { artist: query.entity.artist } : {}), externalIds: { [selected.provider]: selected.id } } } : {}),
+    ...(selected ? { entity: { name: selected.name, type: query.entity.type, ...(query.entity.artist ? { artist: query.entity.artist } : {}), externalIds: Object.fromEntries([identity, background].filter(Boolean).map((candidate) => [candidate.provider, candidate.id])) } } : {}),
     facts, ...(content.length ? { content } : {}), providersChecked, retrievedAt,
     expiresAt: new Date(timestamp + ttlFor({ outcome, assessment })).toISOString(),
+    // Constraint 只能约束本次请求的知识维度，不能否定 Playback Context 已提供的实体事实。
     responseConstraint: constrainedStatement(query, outcome, providersChecked, requestedFactSupported),
   }
+}
+
+function sameCandidateName(left, right) {
+  const rightNames = [right.name, ...(right.aliases ?? [])].map(normalizeText)
+  return [left.name, ...(left.aliases ?? [])].map(normalizeText).some((name) => rightNames.includes(name))
 }
 
 function candidateMatches(candidate, query) {
@@ -125,7 +156,7 @@ function constrainedStatement(query, outcome, providers, requestedFactSupported)
   const target = [query.entity.artist, `《${query.entity.name}》`].filter(Boolean).join('的')
   if (outcome === 'not_found') return `我在${scope}中没有查到与${target}精确匹配的记录。这里只能说明当前查询范围未找到，不能据此断言它绝对不存在。`
   if (outcome === 'ambiguous') return `我查到了多个可能对应${target}的记录，目前还不能唯一确定。`
-  if (outcome === 'unavailable') return `当前音乐资料源暂时不可用，我现在无法可靠确认${target}。`
+  if (outcome === 'unavailable') return `当前音乐资料源暂时不可用，暂时无法补充${target}的“${query.aspect}”信息；Context 中已有的播放信息仍然有效。`
   if (outcome === 'found' && !requestedFactSupported) return `我找到了${target}对应的实体，但当前证据没有支持你问的“${query.aspect}”信息，所以不能继续补充这个结论。`
   return ''
 }

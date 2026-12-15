@@ -42,6 +42,24 @@ test('uses deterministic artist matching and caches a supported fact result', as
   assert.equal(calls, 1)
 })
 
+test('uses Wikidata identity to admit matching Wikipedia background without trusting description text', async () => {
+  const lookup = createMusicKnowledgeLookup({ providers: {
+    wikipedia: {
+      usage: { llmInputAllowed: true, cacheAllowed: false },
+      lookup: async () => ({ provider: 'wikipedia', outcome: 'found', candidates: [{ id: 'wiki-1', name: '人间', content: '作品背景摘要', sourceUrl: 'https://example.test/wiki' }] }),
+    },
+    wikidata: {
+      usage: { llmInputAllowed: true, cacheAllowed: false },
+      lookup: async () => ({ provider: 'wikidata', outcome: 'found', candidates: [{ id: 'Q2', name: '人间', performers: ['徐佳莹'], facts: [], sourceUrl: 'https://example.test/Q2' }] }),
+    },
+  } })
+  const result = await lookup({ ...trackQuery, aspect: 'background' })
+  assert.equal(result.outcome, 'found')
+  assert.equal(result.requestedFact.supported, true)
+  assert.equal(result.content[0].text, '作品背景摘要')
+  assert.deepEqual(result.entity.externalIds, { wikidata: 'Q2', wikipedia: 'wiki-1' })
+})
+
 test('scopes not_found to checked providers and never treats a disallowed provider as evidence', async () => {
   let forbiddenCalls = 0
   const lookup = createMusicKnowledgeLookup({
@@ -67,12 +85,14 @@ test('returns unavailable when no configured provider is allowed to enter the mo
   assert.equal(result.unavailableReason, 'NO_ALLOWED_PROVIDER')
   assert.deepEqual(result.providersChecked, [])
   assert.match(result.responseConstraint, /资料源暂时不可用/)
+  assert.match(result.responseConstraint, /Context 中已有的播放信息仍然有效/)
+  assert.doesNotMatch(result.responseConstraint, /无法可靠确认.*《人间》/)
   assert.deepEqual(musicKnowledgeProviderAvailability(providers), {
-    available: false, providers: [], configuredProviders: ['wikidata'], reason: 'NO_ALLOWED_PROVIDER',
+    available: false, providers: [], supportedAspects: [], configuredProviders: ['wikidata'], reason: 'NO_ALLOWED_PROVIDER',
   })
 })
 
-test('historical catalog release dates do not support a latest-release claim', async () => {
+test('does not expose latest when enabled providers cannot supply official release announcements', async () => {
   const lookup = createMusicKnowledgeLookup({ providers: {
     wikidata: {
       usage: { llmInputAllowed: true, cacheAllowed: false },
@@ -82,17 +102,18 @@ test('historical catalog release dates do not support a latest-release claim', a
     },
   } })
   const result = await lookup({ ...trackQuery, aspect: 'latest' })
-  assert.equal(result.outcome, 'found')
-  assert.equal(result.entityMatched, true)
+  assert.equal(result.outcome, 'unavailable')
+  assert.equal(result.unavailableReason, 'UNSUPPORTED_ASPECT')
+  assert.equal(result.entityMatched, false)
   assert.equal(result.requestedFact.supported, false)
   assert.equal(result.requestedFact.factIds.length, 0)
-  assert.match(result.responseConstraint, /没有支持.*latest/)
+  assert.match(result.responseConstraint, /不支持.*latest|不支持“latest”/)
 })
 
 test('reports no allowed provider when all four deployment flags are unset', () => {
   const providers = createMusicKnowledgeProviders({ env: {}, fetchImpl: async () => { throw new Error('must not call') } })
   assert.deepEqual(musicKnowledgeProviderAvailability(providers), {
-    available: false, providers: [], configuredProviders: [], reason: 'NO_ALLOWED_PROVIDER',
+    available: false, providers: [], supportedAspects: [], configuredProviders: [], reason: 'NO_ALLOWED_PROVIDER',
   })
 })
 

@@ -64,23 +64,41 @@ export function isMusicFactCorrection(message) {
   return /(?:没有|不是|并非).{0,8}(?:这首歌|这张专辑|她的歌|他的歌)|(?:你|刚才).{0,8}(?:说错|搞错|记错|编错)|(?:歌名|歌手|专辑).{0,6}(?:错了|不对)/u.test(String(message ?? ''))
 }
 
-export function safeMusicFactResponse(_response, issue, state, providerAvailability = null) {
-  // Do not attempt string surgery on an unsafe answer: later sentences may still depend on the
-  // unsupported entity. Rebuild the smallest path-appropriate response from trusted state.
-  if (issue?.type === 'UNVERIFIED_RELEASE_CLAIM') return '听起来你很期待。不过这个发行消息我现在还没有可靠资料确认，先不替你说成已经确定。'
+export function safeMusicFactResponse(response, issue, state, providerAvailability = null) {
+  // Evidence Guard 只移除缺少证据的 Claim，不能接管用户原任务。保留其余安全句子，
+  // 再追加范围化说明；这样普通承接、复合问题和动作意图不会因一个音乐事实被整段抹掉。
+  const preserved = preserveSupportedResponse(response, issue)
+  let constraint
+  if (issue?.type === 'UNVERIFIED_RELEASE_CLAIM') constraint = '这个发行消息我现在还没有可靠资料确认，先不替你说成已经确定。'
   // Knowledge Provider 的可用性只影响知识问题。普通聊天和听歌请求不能因为知识源
   // 关闭而退化成系统错误提示。
-  if (isKnowledgeQuestion(state?.userMessage) && providerAvailability && !providerAvailability.available) {
-    return '这部分音乐资料我现在还没有可靠来源可以核实，所以先不凭印象回答。'
+  else if (isKnowledgeQuestion(state?.userMessage) && providerAvailability && !providerAvailability.available) constraint = '这部分音乐资料我现在还没有可靠来源可以核实，所以先不凭印象补充。'
+  else if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY' && isListeningRequest(state?.userMessage)) constraint = '具体歌名还没有可靠依据，但你的听歌请求仍然有效。'
+  else if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') constraint = '刚才涉及的具体作品没有可靠依据，我先不把它当成事实。'
+  else constraint = '这条音乐信息目前没有可靠依据，我先不说得太确定。'
+  if (preserved) return `${preserved}${/[。！？!?]$/u.test(preserved) ? '' : '。'}${constraint}`
+  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY' && isShortEmotionalExpression(state?.userMessage)) return `好，我陪你慢慢缓一会儿。${constraint}`
+  return constraint
+}
+
+function preserveSupportedResponse(response, issue) {
+  const unsafeTitles = new Set((issue?.titles ?? []).map(normalizeTitle))
+  const sentences = String(response ?? '').split(/(?<=[。！？!?\n])/u).map((value) => value.trim()).filter(Boolean)
+  let unsafeEntityIntroduced = false
+  const preserved = []
+  for (const sentence of sentences) {
+    if ([...extractWorkTitles(sentence)].some((title) => unsafeTitles.has(normalizeTitle(title)))) {
+      unsafeEntityIntroduced = true
+      continue
+    }
+    // 一个未验证实体被移除后，紧随其后的“这首歌/它……”仍依赖同一实体，不能把
+    // 乐器、情绪或歌词描述单独留下；与该实体无关的前置对话承接继续保留。
+    if (unsafeEntityIntroduced && /(?:这首歌|这首|它|该作品|这张专辑|这位歌手|其歌词|其旋律)/u.test(sentence)) continue
+    if (issue?.type === 'UNVERIFIED_RELEASE_CLAIM' && hasMusicReleaseClaim(sentence)) continue
+    if (issue?.type === 'UNVERIFIED_PERFORMER_RELATION' && /(?:演唱(?:了|过)?|演绎(?:了|过)?|唱了|唱过)/u.test(sentence)) continue
+    preserved.push(sentence)
   }
-  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY' && isListeningRequest(state?.userMessage)) {
-    return '我刚才没有发出选歌动作，也不该用没核实的歌名代替。'
-  }
-  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY' && isShortEmotionalExpression(state?.userMessage)) {
-    return '好，我陪你慢慢缓一会儿。'
-  }
-  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') return '我刚才想举具体作品，但这些歌名没有可靠依据，我先不乱列。'
-  return '这条音乐信息我现在没有可靠依据，先不说得太确定。'
+  return preserved.join('')
 }
 
 function isKnowledgeQuestion(value) {

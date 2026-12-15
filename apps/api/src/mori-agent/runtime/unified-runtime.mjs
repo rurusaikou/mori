@@ -30,22 +30,6 @@ const TOOL_PARAMETERS = {
   search_memory: {
     type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false,
   },
-  get_track_insight: {
-    type: 'object',
-    properties: {
-      entity: {
-        type: 'object',
-        properties: {
-          type: { type: 'string', enum: ['artist', 'track', 'album'] },
-          name: { type: 'string' }, artist: { type: 'string' }, version: { type: 'string' },
-        },
-        required: ['type', 'name'], additionalProperties: false,
-      },
-      aspect: { type: 'string', enum: ['facts', 'background', 'lyrics', 'interpretation', 'latest'] },
-      refresh: { type: 'boolean' },
-    },
-    required: [], additionalProperties: false,
-  },
   search_music: {
     type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
     required: ['query', 'excludeCurrentTrack', 'target'], additionalProperties: false,
@@ -66,6 +50,9 @@ const TOOL_PARAMETERS = {
     }, required: ['query', 'response', 'conditions'], additionalProperties: false,
   },
 }
+// Tool 名称白名单与 JSON Schema 是两种职责。get_track_insight 的 Schema 由实际
+// Provider/Evidence 能力动态生成，因此只进入名称白名单，不再保留第二份静态 Schema。
+const KNOWN_TOOL_NAMES = new Set([...Object.keys(TOOL_PARAMETERS), 'get_track_insight'])
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -141,7 +128,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         currentTrack: agentState.currentTrack,
         historyCount: agentState.conversationHistory.length,
       })
-      const runtimeTools = createRuntimeTools(agentState, { ...options, readSongEvidence: true }, musicSearchMode, context)
+      // Unified 只消费已经取得的歌曲 Evidence；Graph/Legacy 的分析兼容路径由共享
+      // Tool 工厂的 legacy 模式保留，不能在这里隐式触发额外 Song Understanding LLM。
+      const runtimeTools = createRuntimeTools(agentState, { ...options, trackInsightMode: 'evidence' }, musicSearchMode, context)
       const hasCurrentTrack = agentState.playbackState.status !== 'none'
         && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
       const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'get_music_context' && (tool.name !== 'playback_control' || hasCurrentTrack))
@@ -149,7 +138,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const toolDefinitions = tools.map((tool) => ({
         name: tool.name,
         description: tool.description,
-        parameters: TOOL_PARAMETERS[tool.name],
+        parameters: tool.parameters ?? TOOL_PARAMETERS[tool.name],
       }))
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
@@ -235,11 +224,11 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
-      const knowledgeIssue = firstResponse.toolCalls.length || correction ? null : musicFactIssue(firstResponse.content, state.agentState)
+      const knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
       const directResponse = safePublicReply(
-        correction ? safeMusicCorrectionResponse()
-          : playbackIssue ? safePlaybackFallback(playbackIssue)
-            : knowledgeIssue ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability)
+        playbackIssue ? safePlaybackFallback(playbackIssue)
+          : knowledgeIssue ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability)
+            : correction && !firstResponse.content.trim() ? safeMusicCorrectionResponse()
               : firstResponse.content,
       )
       const directRetraction = correction ? {
@@ -302,6 +291,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       let actionRejection = null
       let musicFeedback = null
       let feedbackResponse = null
+      let evidenceScopedResponse = false
       let activeMusicRequest = null
       let retractedFact = null
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
@@ -317,20 +307,11 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         })
         const tool = safeTools[call.name]
         let args = call.arguments
-        let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args)
+        let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args, tool)
         let observation
-        // 纠错轮次禁止继续搜索、推荐或播放，但显式 refresh 的知识读取正是纠错闭环，
-        // 必须允许它到达 Lookup；否则后面的核实与撤回逻辑永远不可达。
-        const verifiesCorrection = correction
-          && call.name === 'get_track_insight'
-          && args?.refresh === true
-          && args?.entity
-        if (correction && !verifiesCorrection) {
-          observation = { ok: false, error: '用户正在纠正上一轮音乐事实；已停止本轮工具调用，等待明确核实请求' }
-          actionRejection ??= { status: 'REJECTED', code: 'USER_CORRECTION_HOLD', reason: observation.error, actionId: actionCandidateId }
-          capabilityStage(logRun, 'agent_music_fact_expansion_stopped', { tool: call.name, reason: observation.error })
-        }
-        else if (call.name === 'record_music_feedback') {
+        // 音乐事实纠错只撤回旧 Claim，不拥有阻断本轮合法动作的权限。用户可以在指出
+        // 错误的同时要求换歌或暂停；动作仍由原有 Action Policy 独立校验。
+        if (call.name === 'record_music_feedback') {
           musicFeedback = recordFeedback(args, state.agentState)
           feedbackResponse = musicFeedback ? '记住了，这首歌的反馈会用于接下来的选歌。' : '你说的是哪一首歌？'
           observation = musicFeedback ? { ok: true, result: { status: 'RECORDED' } } : { ok: false, error: '缺少有效歌曲或原文证据' }
@@ -368,9 +349,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         else if (!tool) observation = { ok: false, error: '该 Tool 未在 Unified Runtime 中开放' }
         else {
           if (isMusicSideEffectTool(call.name)) {
-            const policy = correction
-              ? { status: 'REJECTED', code: 'USER_CORRECTION_HOLD', reason: '用户正在纠正上一轮音乐事实；先停止新的搜索、推荐和播放动作' }
-              : validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
+            const policy = validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
             if (policy.status === 'AUTHORIZED') {
               authorizedActionId = actionCandidateId
               args = policy.parameters
@@ -414,6 +393,14 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                 providersChecked: result.knowledge.providersChecked, factCount: result.knowledge.facts.length,
                 retrievalLatencyMs: result.knowledge.retrievalLatencyMs ?? 0, modelCalls: logRun.modelCalls,
               })
+              // 无证据、无歧义消解空间的确定性结果无需再调用一次 LLM。这里直接使用
+              // Lookup 的范围化约束，只说明缺失的知识维度，不扩展新实体。
+              if (call.name === 'get_track_insight' && result.knowledge
+                && (['unavailable', 'not_found', 'ambiguous'].includes(result.knowledge.outcome)
+                  || result.knowledge.requestedFact?.supported === false)) {
+                feedbackResponse = deterministicKnowledgeResponse(result.knowledge, state.agentState.playbackState)
+                evidenceScopedResponse = true
+              }
               if (call.name === 'get_track_insight' && args.refresh === true && result.knowledge
                 && ['not_found', 'ambiguous'].includes(result.knowledge.outcome)) {
                 const statement = state.agentState.conversationState.lastAssistantMessage
@@ -457,6 +444,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         results: observations.map(({ call, observation }) => ({
           tool: call.name, ok: observation.ok,
           status: observation.result?.status ?? null,
+          businessOutcome: observation.result?.knowledge?.outcome ?? null,
+          requestedFactSupported: observation.result?.knowledge?.requestedFact?.supported ?? null,
           errorCode: observation.errorCode ?? null,
           error: observation.error ?? null,
           result: observation.result ?? null,
@@ -475,9 +464,12 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       // 拒绝的副作用不进入自由收尾模型，避免用语言承诺一个不存在的客户端动作。
       const correctionWasVerified = correction && observations.some(({ call, observation }) =>
         call.name === 'get_track_insight' && call.arguments?.refresh === true && observation.ok)
-      const immediateCandidate = correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant)
-        : plannedResponse ?? (proposalResponse ? safePublicReply(proposalResponse) : null) ?? feedbackResponse ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
-      const immediateIssue = correction ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
+      const immediateCandidate = plannedResponse
+        ?? (proposalResponse ? safePublicReply(proposalResponse) : null)
+        ?? feedbackResponse
+        ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
+        ?? (correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant) : null)
+      const immediateIssue = correction || evidenceScopedResponse ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
       const immediateResponse = immediateIssue ? safeMusicFactResponse(immediateCandidate ?? '', immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate
       if (immediateResponse) onStreamEvent?.({ type: 'delta', text: immediateResponse })
       if (immediateResponse) capabilityStage(logRun, 'agent_flow_result', {
@@ -485,9 +477,14 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         response: immediateResponse, action: action ?? null,
       })
       if (action) capabilityStage(logRun, 'agent_planned_response', { response: plannedResponse, plannedAction: action })
-      const nextConversationState = retractedFact
+      let nextConversationState = retractedFact
         ? { ...state.context.conversationState, retractedFacts: [...(state.context.conversationState.retractedFacts ?? []), retractedFact].slice(-8) }
         : state.context.conversationState
+      const verifiedKnowledge = observations.flatMap(({ observation }) => knowledgeContextRecords(observation.result?.knowledge))
+      if (verifiedKnowledge.length) nextConversationState = {
+        ...nextConversationState,
+        musicKnowledge: mergeKnowledgeContext(nextConversationState.musicKnowledge, verifiedKnowledge),
+      }
       const lastActionResult = actionRejection ? {
         actionId: actionRejection.actionId ?? null,
         tool: observations.find(({ observation }) => observation.errorCode === actionRejection.code)?.call.name ?? calls[0]?.name,
@@ -498,7 +495,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       } : null
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
-        context: (action || proposal || actionRejection || feedbackResponse) ? {
+        context: (action || proposal || actionRejection || feedbackResponse || verifiedKnowledge.length) ? {
           ...state.context,
           conversationState: { ...nextConversationState, pendingProposal: proposal, ...(activeMusicRequest ? { activeMusicRequest } : {}), ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
         } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
@@ -590,15 +587,56 @@ function routeAfterTool(state) {
   return state.finalResponse !== null && state.finalResponse !== undefined ? END : 'final_response'
 }
 
-function validateToolArguments(name, args) {
+function deterministicKnowledgeResponse(knowledge, playbackState) {
+  const current = playbackState?.currentTrack
+  const playbackFact = current?.title
+    ? `当前播放器显示的是${current.artist ? `${current.artist}的` : ''}《${current.title}》。`
+    : ''
+  if (typeof knowledge?.responseConstraint === 'string' && knowledge.responseConstraint.trim()) {
+    return [playbackFact, knowledge.responseConstraint.trim()].filter(Boolean).join('')
+  }
+  if (knowledge?.outcome === 'ambiguous') return `${playbackFact}我查到多个可能对应的扩展资料，现在还不能唯一确定。`
+  if (knowledge?.outcome === 'not_found') return `${playbackFact}我在当前可用资料里没有查到对应扩展信息，但这不能证明它不存在。`
+  return `${playbackFact}这部分扩展音乐资料目前不可用，我先不凭印象补充。`
+}
+
+function knowledgeContextRecords(knowledge) {
+  if (knowledge?.outcome !== 'found' || knowledge.requestedFact?.supported !== true || !knowledge.entity) return []
+  const allowedFactIds = new Set(knowledge.requestedFact.factIds ?? [])
+  const facts = (knowledge.facts ?? []).filter((fact) => allowedFactIds.has(fact.id)).slice(0, 12)
+  const content = knowledge.requestedFact.aspect === 'background' ? (knowledge.content ?? []).slice(0, 2) : []
+  if (!facts.length && !content.length) return []
+  return [{
+    lookupId: knowledge.lookupId,
+    entity: knowledge.entity,
+    aspect: knowledge.requestedFact.aspect,
+    facts,
+    content,
+    providersChecked: knowledge.providersChecked ?? [],
+    retrievedAt: knowledge.retrievedAt,
+    expiresAt: knowledge.expiresAt ?? null,
+  }]
+}
+
+function mergeKnowledgeContext(existing = [], incoming = []) {
+  const keyed = new Map()
+  for (const item of [...existing, ...incoming]) {
+    const key = [item.entity?.type, item.entity?.name, item.entity?.artist, item.aspect].join(':').normalize('NFKC').toLocaleLowerCase('zh-CN')
+    keyed.set(key, item)
+  }
+  return [...keyed.values()].slice(-8)
+}
+
+function validateToolArguments(name, args, tool = null) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool 参数必须是 JSON 对象'
   if (name === 'search_memory') return typeof args.query === 'string' && args.query.trim() && Object.keys(args).every((key) => key === 'query') ? null : 'search_memory 只接受非空 query'
   if (name === 'get_track_insight') {
+    if (tool?.supportsEntityLookup === false) return Object.keys(args).length ? '当前歌曲证据读取不接受实体查询参数' : null
     if (!Object.keys(args).length) return null
     if (Object.keys(args).some((key) => !['entity', 'aspect', 'refresh'].includes(key))) return 'get_track_insight 包含未知参数'
     if (!args.entity || typeof args.entity !== 'object' || Array.isArray(args.entity)) return 'get_track_insight.entity 必须是对象'
     if (!['artist', 'track', 'album'].includes(args.entity.type) || typeof args.entity.name !== 'string' || !args.entity.name.trim()) return 'get_track_insight.entity 无效'
-    if (args.aspect !== undefined && !['facts', 'background', 'lyrics', 'interpretation', 'latest'].includes(args.aspect)) return 'get_track_insight.aspect 无效'
+    if (args.aspect !== undefined && !(tool?.supportedAspects ?? ['facts', 'background']).includes(args.aspect)) return 'get_track_insight.aspect 当前不受已启用 Provider 支持'
     if (args.refresh !== undefined && typeof args.refresh !== 'boolean') return 'get_track_insight.refresh 无效'
     return null
   }
@@ -635,7 +673,7 @@ function validateDecisionContract(response, completion = null) {
     const [call] = response.toolCalls
     // A known but dynamically hidden Tool still reaches Policy for a precise state error
     // (for example NO_CURRENT_TRACK); only names outside the Runtime contract are unknown.
-    if (!(call.name in TOOL_PARAMETERS)) return { valid: false, reason: 'UNKNOWN_TOOL' }
+    if (!KNOWN_TOOL_NAMES.has(call.name)) return { valid: false, reason: 'UNKNOWN_TOOL' }
     if (!call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)) return { valid: false, reason: 'INVALID_TOOL_ARGUMENTS' }
     return { valid: true, reason: null }
   }
@@ -709,7 +747,9 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
 }
 
 function hasPotentialMusicFactRisk(value) {
-  return /《|专辑|新专|新歌|歌曲|歌手|演唱|演绎|发行|发售|发布|上架|上线|(?:19|20)\d{2}年|\d{1,2}月\d{1,2}日/u.test(value)
+  // “歌曲/歌手”本身不是事实 Claim，不能让普通音乐交流停止流式输出。只在出现
+  // 具体作品身份、表演归属或发行断言时暂缓，等待完整句子的 Evidence Guard。
+  return /《|演唱|演绎|唱过|发行|发售|发布|上架|上线|(?:19|20)\d{2}年|\d{1,2}月\d{1,2}日/u.test(value)
 }
 
 function shouldBufferMusicFactStream(agentState) {

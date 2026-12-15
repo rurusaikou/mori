@@ -67,6 +67,15 @@ function buildRuntimeContext(state, knowledgeAvailability) {
   if (lastActionResult && lastActionResult.actionId !== lastAction?.actionId) lines.push(`最近动作结果：Action ${lastActionResult.actionId ?? '未创建'}；Tool=${lastActionResult.tool}；状态=${lastActionResult.status}；业务结果=${lastActionResult.outcome ?? '—'}${lastActionResult.errorCode ? `；错误码=${lastActionResult.errorCode}` : ''}；用户看到=${clip(lastActionResult.userVisibleReason, 220)}；时间=${new Date(lastActionResult.observedAt).toISOString()}`)
   for (const f of (state.conversationState?.musicFeedback ?? []).slice(-5)) lines.push(`用户歌曲反馈：${describeTrack(f.track)}；${f.stance}；${f.scope}`)
   for (const item of (state.conversationState?.retractedFacts ?? []).slice(-3)) lines.push(`已撤回音乐陈述：${clip(item.statement, 180)}；原因=${item.reason}；不得再次作为事实引用`)
+  // 只把已经由 Provider 支持的结构化知识带入后续轮次；缓存固定回复会固化旧语境，
+  // 而缓存事实、来源和有效期可以让 Unified Agent 在新问题中重新自然表达。
+  const now = Date.now()
+  for (const item of (state.conversationState?.musicKnowledge ?? []).filter((value) => !value.expiresAt || Date.parse(value.expiresAt) > now).slice(-4)) {
+    const entity = [item.entity?.artist, item.entity?.name].filter(Boolean).join(' / ')
+    const facts = (item.facts ?? []).map((fact) => `${fact.predicate}=${fact.value}（${fact.source}）`).join('；')
+    const content = (item.content ?? []).map((entry) => `${clip(entry.text, 360)}（${entry.source}）`).join('；')
+    lines.push(`已验证音乐知识：${clip(entity, 160)}；范围=${item.aspect}；${clip([facts, content].filter(Boolean).join('；'), 620)}；查询时间=${item.retrievedAt}`)
+  }
   return lines.join('\n')
 }
 

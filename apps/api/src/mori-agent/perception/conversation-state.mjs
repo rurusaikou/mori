@@ -27,7 +27,39 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
     ...(Array.isArray(value.retractedFacts ?? fallback.retractedFacts) ? { retractedFacts: normalizeRetractedFacts(value.retractedFacts ?? fallback.retractedFacts) } : {}),
+    ...(Array.isArray(value.musicKnowledge ?? fallback.musicKnowledge) ? { musicKnowledge: normalizeMusicKnowledge(value.musicKnowledge ?? fallback.musicKnowledge) } : {}),
   }
+}
+
+function normalizeMusicKnowledge(value) {
+  return value.slice(-8).flatMap((item) => {
+    if (!item || typeof item !== 'object' || !item.entity || typeof item.entity !== 'object') return []
+    const lookupId = optionalText(item.lookupId, 100)
+    const name = optionalText(item.entity.name, 160)
+    const type = ['artist', 'track', 'album'].includes(item.entity.type) ? item.entity.type : null
+    const aspect = ['facts', 'background', 'latest'].includes(item.aspect) ? item.aspect : null
+    const retrievedAt = optionalText(item.retrievedAt, 40)
+    if (!lookupId || !name || !type || !aspect || !retrievedAt) return []
+    const facts = (item.facts ?? []).slice(0, 12).flatMap((fact) => {
+      if (!fact || typeof fact !== 'object') return []
+      const id = optionalText(fact.id, 120)
+      const predicate = optionalText(fact.predicate, 80)
+      const factValue = optionalText(fact.value, 500)
+      const source = optionalText(fact.source, 80)
+      return id && predicate && factValue && source ? [{ id, predicate, value: factValue, source, ...(optionalText(fact.sourceUrl, 500) ? { sourceUrl: optionalText(fact.sourceUrl, 500) } : {}) }] : []
+    })
+    const content = (item.content ?? []).slice(0, 2).flatMap((entry) => {
+      const text = optionalText(entry?.text, 1200)
+      const source = optionalText(entry?.source, 80)
+      return text && source ? [{ type: 'background', text, source, ...(optionalText(entry.sourceUrl, 500) ? { sourceUrl: optionalText(entry.sourceUrl, 500) } : {}) }] : []
+    })
+    if (!facts.length && !content.length) return []
+    return [{
+      lookupId, entity: { type, name, ...(optionalText(item.entity.artist, 120) ? { artist: optionalText(item.entity.artist, 120) } : {}) },
+      aspect, facts, content, providersChecked: (item.providersChecked ?? []).flatMap((provider) => optionalText(provider, 80) ?? []).slice(0, 4),
+      retrievedAt, ...(optionalText(item.expiresAt, 40) ? { expiresAt: optionalText(item.expiresAt, 40) } : {}),
+    }]
+  })
 }
 
 function normalizeLastActionResult(value, fallback) {

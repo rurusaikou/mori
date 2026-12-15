@@ -71,9 +71,11 @@ State validation + Context Preparation
 
 正式 `/agent/run` 默认使用 Unified Runtime。`MORI_AGENT_RUNTIME=graph` 和 `MORI_AGENT_RUNTIME=legacy` 仅用于显式人工回退，并继续使用各自的 Structured Understanding 链。Unified 的客户端动作分支只调用一次 Conversation Model：Tool 返回 `PENDING` 后直接流式输出确定性 planned response，不再调用无真实观察可总结的 Final Response Model；读取型 Tool 仍会把真实观察返回 Agent 继续回答。Unified Agent 拥有唯一语义决策权，Policy 只校验参数、Evidence、权限与状态前置条件。
 
-音乐知识沿用读取型 `get_track_insight`。无参数时保留原来的当前/目标歌曲理解兼容路径；携带明确 `entity` 时进入确定性的 Provider → Lookup → Cache 路径，Lookup 内部不调用 Song Understanding LLM。外部结果只有在数据用途明确放行后才会进入 Unified 最终回复；`not_found`、`unavailable` 和 `ambiguous` 保持不同语义。
+音乐知识沿用读取型 `get_track_insight`，但它只是证据提供者，不是主流程裁判。无参数时保留当前/目标歌曲证据读取兼容路径；携带明确 `entity` 时进入确定性的 Provider → Lookup → Cache 路径，Lookup 内部不调用 Song Understanding LLM。只有用途获准且实际可用的 Provider 才会使实体查询 Tool 暴露给 Unified；当前歌曲已有证据时仍可只暴露无参数读取能力。外部结果只有在数据用途明确放行后才会进入本轮回复和后续 `conversationState.musicKnowledge`；`not_found`、`unavailable` 和 `ambiguous` 只约束对应知识维度。
 
-音乐事实纠错时，Runtime 会停止新的搜索、推荐和播放扩写，但允许显式实体且 `refresh=true` 的 `get_track_insight` 进入只读 Lookup。刷新结果必须经过范围化约束后回复，不能把单一来源的 `not_found` 扩大成“作品绝对不存在”。
+从 v1.5 起，Unified 遵循 Action First、Context First、Retrieval Only When Necessary。`playbackState.currentTrack/previousTrack/status` 是播放器事实，不需要 `get_track_insight` 复核。若模型仍误选知识 Tool，Runtime 不再进行第二次语义判断，但会在确定性收尾中保留并优先表达播放事实；知识源不可用不能使这些事实失效。`unavailable/not_found/ambiguous` 等无证据结果直接生成范围化回复，不再为确定性失败额外调用收尾模型。
+
+音乐事实纠错不会自动冻结用户同一轮明确提出的搜索、推荐或播放动作；这些动作仍走原 Action Policy。显式实体且 `refresh=true` 的 `get_track_insight` 可重新核实旧说法。刷新结果必须经过范围化约束后回复，不能把单一来源的 `not_found` 扩大成“作品绝对不存在”。
 
 Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写入 `conversationState.pendingProposal`。该提议只对紧邻的下一条用户回复有效：接受后转为动作，拒绝、转移话题、读取其他信息或 Tool 校验失败后均清除。`propose_music.response` 必须是等待确认的问句，不得声称已经播放。
 

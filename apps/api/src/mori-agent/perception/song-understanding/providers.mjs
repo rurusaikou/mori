@@ -24,9 +24,17 @@ export function musicKnowledgeProviderAvailability(providers) {
   return {
     available: allowed.length > 0,
     providers: allowed,
+    supportedAspects: supportedKnowledgeAspects(providers),
     configuredProviders: configured,
     reason: allowed.length ? null : 'NO_ALLOWED_PROVIDER',
   }
+}
+
+export function supportedKnowledgeAspects(providers) {
+  const aspects = new Set()
+  if (providers?.wikidata?.usage?.llmInputAllowed) aspects.add('facts')
+  if (providers?.wikipedia?.usage?.llmInputAllowed) aspects.add('background')
+  return [...aspects]
 }
 
 function createWikidataProvider(env, fetchImpl) {
