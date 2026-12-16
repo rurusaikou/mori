@@ -1,6 +1,7 @@
 import { normalizeRecommendationEvidence } from '../mori-agent/shared/music-request.mjs'
 /** API terminal result contract: correlate to the token-bound plan and validate observed facts, never infer playback from HTTP completion. */
 const OUTCOMES = new Set(['SUCCESS', 'NO_MATCH', 'EXECUTION_FAILED', 'TIMEOUT', 'CANCELLED'])
+const FAILURE_STAGES = new Set(['AUTHORIZATION', 'LIBRARY_ACCESS', 'CATALOG_SEARCH', 'TRACK_SELECTION', 'PLAYBACK_REQUEST', 'PLAYBACK_CONFIRMATION'])
 const trackValid = (track) => track === null || (track && typeof track.uri === 'string' && track.uri && typeof track.title === 'string' && track.title.trim() && typeof track.artist === 'string' && track.artist.trim())
 
 const observationValid = (value) => value === null || Boolean(value && trackValid(value.track) && typeof value.isPlaying === 'boolean' && (!value.isPlaying || value.track) && Number.isFinite(value.observedAt))
@@ -12,6 +13,7 @@ export function actionResultSignature(input) {
     outcome: input?.outcome, selectedTrack: input?.selectedTrack ?? null,
     observedPlayback: input?.observedPlayback ?? null, observedBefore: input?.observedBefore ?? null,
     recommendationEvidence: input?.recommendationEvidence ?? null, errorCode: input?.errorCode ?? null,
+    failedStage: input?.failedStage ?? null, diagnostics: input?.diagnostics ?? null,
     finalResponse: input?.finalResponse, settledAt: input?.settledAt,
   }))
 }
@@ -46,6 +48,15 @@ export function validateActionResult(input, pending, now = Date.now()) {
   if (v2 && ['SUCCESS', 'NO_MATCH', 'EXECUTION_FAILED'].includes(input.outcome)
     && Number.isFinite(pending.action.executeBefore) && input.settledAt > pending.action.executeBefore + 30_000) return 'Action result arrived after its execution deadline'
   if (!trackValid(input.selectedTrack)) return 'Invalid selected track'
+  if (input.failedStage !== undefined && !FAILURE_STAGES.has(input.failedStage)) return 'Invalid action failure stage'
+  if (input.diagnostics !== undefined) {
+    const diagnostics = input.diagnostics
+    if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)
+      || Object.keys(diagnostics).some((key) => !['candidateCount', 'matchedCount', 'retryable'].includes(key))
+      || (diagnostics.candidateCount !== undefined && (!Number.isInteger(diagnostics.candidateCount) || diagnostics.candidateCount < 0))
+      || (diagnostics.matchedCount !== undefined && (!Number.isInteger(diagnostics.matchedCount) || diagnostics.matchedCount < 0))
+      || (diagnostics.retryable !== undefined && typeof diagnostics.retryable !== 'boolean')) return 'Invalid action diagnostics'
+  }
   const observed = input.observedPlayback
   if (!observationValid(observed) || (input.observedBefore !== undefined && !observationValid(input.observedBefore))) return 'Invalid playback observation'
   if (observed && input.observedBefore && observed.observedAt < input.observedBefore.observedAt) return 'Playback observations out of order'

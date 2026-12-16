@@ -36,7 +36,7 @@ export function createRuntimeTools(state, options, musicSearchMode, context = nu
   const insightMode = options.trackInsightMode ?? 'legacy'
   const hasTargetEvidence = insightMode === 'evidence' && Boolean(context?.targetTrack && options.songUnderstandingAgent?.readEvidence)
   // Graph/Legacy 没有切换到 Unified 的 Evidence-only 契约，仍需要原 analyze 兼容路径。
-  // 显式模式比 readSongEvidence 这类布尔组合更清楚，也避免共享装配层再次误伤回滚路径。
+  // 显式模式比旧布尔开关更清楚，也避免共享装配层再次误伤回滚路径。
   const hasLegacyInsight = insightMode === 'legacy' && Boolean(options.songUnderstandingAgent)
   // 依赖对象存在不等于能力可用。没有允许使用的 Provider、也没有当前歌曲证据时，
   // 不向模型暴露一个必然返回 unavailable 的 Tool。
@@ -154,6 +154,7 @@ export function clientAction(toolResult, toolName) {
     excludeUris: toolResult.excludeUris ?? [],
     ...(toolResult.target ? { target: toolResult.target } : {}),
     ...(toolResult.conditions ? { conditions: toolResult.conditions } : {}),
+    ...(toolResult.task ? { task: toolResult.task } : {}),
     ...(toolResult.preferredUris?.length ? { preferredUris: toolResult.preferredUris } : {}),
   }
 }

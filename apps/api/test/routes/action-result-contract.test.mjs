@@ -25,8 +25,11 @@ test('reject expired, duplicate/in-flight, wrong action, wrong exchange and wron
   for (const key of ['actionId','exchangeId','runId']) assert.ok(validate({ ...noMatch, [key]: 'wrong' }))
 })
 test('failure and timeout do not claim playback without a new observation', () => {
-  assert.equal(validate({ ...noMatch, outcome: 'TIMEOUT', observedPlayback: null }), null)
-  assert.equal(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', selectedTrack: b, observedPlayback: null }), null)
+  assert.equal(validate({ ...noMatch, outcome: 'TIMEOUT', observedPlayback: null, failedStage: 'PLAYBACK_CONFIRMATION', diagnostics: { retryable: true } }), null)
+  assert.equal(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', selectedTrack: b, observedPlayback: null, failedStage: 'PLAYBACK_REQUEST', diagnostics: { candidateCount: 8, matchedCount: 1, retryable: true } }), null)
+  assert.ok(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', failedStage: 'UNKNOWN' }))
+  assert.ok(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', diagnostics: { candidateCount: -1 } }))
+  assert.ok(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', diagnostics: { secret: true } }))
 })
 test('control success validates observed state and track change', () => {
   const control = (command) => ({ ...pending, action: { actionId: 'action', type: 'playback_control', command } })
@@ -41,6 +44,7 @@ test('terminal action results are idempotent while conflicting, expired and cros
   const terminal = { ...noMatch, resultVersion: 1, lifecycle: 'SETTLED', settledAt: 1400 }
   const settled = { ...pending, lifecycle: 'SETTLED', resultSignature: actionResultSignature(terminal) }
   assert.equal(classifyActionResult(terminal, settled, 1500).kind, 'DUPLICATE')
+  assert.notEqual(actionResultSignature({ ...terminal, failedStage: 'PLAYBACK_REQUEST' }), actionResultSignature({ ...terminal, failedStage: 'PLAYBACK_CONFIRMATION' }))
   assert.equal(classifyActionResult({ ...terminal, finalResponse: '另一个结果' }, settled, 1500).statusCode, 409)
   assert.equal(classifyActionResult(terminal, { ...pending, expiresAt: 1400 }, 1500).statusCode, 410)
   assert.equal(classifyActionResult({ ...terminal, runId: 'other' }, pending, 1500).statusCode, 409)

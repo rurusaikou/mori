@@ -1,4 +1,4 @@
-import { normalizeConditions, normalizeFeedback, normalizeTarget } from '../shared/music-request.mjs'
+import { normalizeConditions, normalizeFeedback, normalizeMusicTask, normalizeTarget } from '../shared/music-request.mjs'
 export const EMPTY_CONVERSATION_STATE = Object.freeze({
   activeTopic: null,
   entities: [],
@@ -145,6 +145,7 @@ function normalizeActiveMusicRequest(value) {
   try {
     const target = normalizeTarget(value.target)
     const conditions = normalizeConditions(value.conditions)
-    return { intent: value.intent, query: value.query.slice(0, 500), ...(target ? { target } : {}), ...(conditions ? { conditions } : {}) }
+    const task = normalizeMusicTask(value.task)
+    return { intent: value.intent, query: value.query.slice(0, 500), ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(task ? { task } : {}) }
   } catch { return null }
 }

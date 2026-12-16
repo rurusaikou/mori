@@ -1,4 +1,4 @@
-import { normalizeRecommendationEvidence } from '../shared/music-request.mjs'
+import { normalizeMusicTask, normalizeRecommendationEvidence } from '../shared/music-request.mjs'
 /**
  * 作用：校验并组装一次 Agent Run 的只读上下文，避免 Tool 自行访问产品状态。
  * 输入：userMessage、currentTrack、conversationHistory、fakeMemory、timeZone。
@@ -63,12 +63,15 @@ function memoryItem(value, index) { object(value, `fakeMemory[${index}]`); retur
 
 function normalizeMusicAction(value) {
   if (!value || !['music_request','playback_control'].includes(value.type) || !['SUCCESS','NO_MATCH','EXECUTION_FAILED','TIMEOUT','CANCELLED'].includes(value.outcome)) return null
+  let task
+  try { task = normalizeMusicTask(value.task) } catch { task = null }
   return {
     actionId: String(value.actionId ?? '').slice(0,100), type: value.type,
     policyStatus: value.policyStatus === 'AUTHORIZED' ? value.policyStatus : undefined,
     lifecycle: ['SETTLED','TIMED_OUT','CANCELLED'].includes(value.lifecycle) ? value.lifecycle : undefined,
     intent: ['SEARCH','RECOMMEND'].includes(value.intent) ? value.intent : undefined,
     query: typeof value.query === 'string' ? value.query.slice(0,500) : undefined,
+    ...(task ? { task } : {}),
     command: ['PAUSE','RESUME','NEXT','PREVIOUS'].includes(value.command) ? value.command : undefined,
     outcome: value.outcome,
     errorCode: typeof value.errorCode === 'string' ? value.errorCode.slice(0,100) : undefined,

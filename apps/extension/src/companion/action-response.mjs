@@ -25,8 +25,15 @@ export function failedActionResponse(action, execution) {
     if (action.type === 'playback_control') return '播放器这次没有及时确认，我先不说它已经完成了。'
     return execution.selectedTrack ? `找到了《${execution.selectedTrack.title}》— ${execution.selectedTrack.artist}，但播放器还没有确认开始播放。` : '这次没有等到播放器确认，先以你现在看到的播放状态为准。'
   }
-  if (action.type === 'music_request') return action.intent === 'SEARCH'
-    ? '这次没能完成搜索和播放，先不把当前这首算作搜索结果。'
-    : '这次没能把推荐真正播放出来，先保持播放器现在的状态。'
+  if (action.type === 'music_request') {
+    if (execution.failedStage === 'LIBRARY_ACCESS') return '这次没能读取你的音乐库，所以还没有开始找歌。'
+    if (execution.failedStage === 'CATALOG_SEARCH') return '你的音乐库里没有匹配到，继续查询 Spotify 时出了问题。'
+    if (execution.failedStage === 'TRACK_SELECTION') return '找到了候选范围，但这次没能确定一首符合条件的歌。'
+    if (execution.failedStage === 'PLAYBACK_REQUEST' && execution.selectedTrack) return `找到了《${execution.selectedTrack.title}》— ${execution.selectedTrack.artist}，但播放请求没有成功。`
+    if (execution.failedStage === 'PLAYBACK_CONFIRMATION' && execution.selectedTrack) return `已经选中《${execution.selectedTrack.title}》— ${execution.selectedTrack.artist}，但播放器没有确认开始播放。`
+    return action.intent === 'SEARCH'
+      ? '这次没能完成搜索和播放，先不把播放器里的歌曲算作搜索结果。'
+      : '这次没能把推荐真正播放出来，先以播放器现在的状态为准。'
+  }
   return '这次播放器没有完成操作，先以它现在的状态为准。'
 }

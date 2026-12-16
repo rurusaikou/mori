@@ -15,7 +15,7 @@ import {
 import { buildMoriContext } from '../context/context-builder.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
 import { isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionResponse } from './action-policy.mjs'
-import { targetSchema, conditionsSchema, normalizeConditions, recordFeedback } from '../shared/music-request.mjs'
+import { targetSchema, conditionsSchema, taskSchema, normalizeConditions, recordFeedback } from '../shared/music-request.mjs'
 import { createAgentState } from '../perception/state.mjs'
 import { clientAction, completeRun, createRuntimeTools, prepareRelevantMemory, safeToolResponse, validateRuntimeOptions } from './runtime-support.mjs'
 
@@ -31,12 +31,12 @@ const TOOL_PARAMETERS = {
     type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false,
   },
   search_music: {
-    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema },
-    required: ['query', 'excludeCurrentTrack', 'target'], additionalProperties: false,
+    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema, task: taskSchema },
+    required: ['query', 'excludeCurrentTrack', 'target', 'task'], additionalProperties: false,
   },
   recommend_music: {
-    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, continueSelection: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema },
-    required: ['query', 'excludeCurrentTrack', 'continueSelection', 'authorizationSource', 'conditions'], additionalProperties: false,
+    type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, continueSelection: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema, task: taskSchema },
+    required: ['query', 'excludeCurrentTrack', 'continueSelection', 'authorizationSource', 'conditions', 'task'], additionalProperties: false,
   },
   playback_control: {
     type: 'object', properties: {
@@ -420,6 +420,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
                   intent: action.intent, query: action.query,
                   ...(action.target ? { target: action.target } : {}),
                   ...(action.conditions ? { conditions: action.conditions } : {}),
+                  ...(action.task ? { task: action.task } : {}),
                 }
               }
             } catch (cause) {

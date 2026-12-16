@@ -14,6 +14,8 @@ export type MusicTrack = {
   title: string
   artist: string
   album?: string
+  /** Spotify catalog release date when available; precision may be year, month or day. */
+  releaseDate?: string
   artwork?: string
   durationMs: number
   isPlayable?: boolean

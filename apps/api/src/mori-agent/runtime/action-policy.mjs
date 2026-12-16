@@ -1,4 +1,4 @@
-import { normalizeTarget, normalizeConditions, recommendationSignals } from '../shared/music-request.mjs'
+import { normalizeTarget, normalizeConditions, normalizeMusicTask, recommendationSignals } from '../shared/music-request.mjs'
 /**
  * Unified 的动作策略只校验执行边界。Tool Call 的语义正确性由 Unified Agent 和
  * 真实模型评测负责；当前原文由服务端绑定；兼容旧调用的显式引句仍校验，不等于独立的语义授权证明。
@@ -39,7 +39,7 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   if (!args || typeof args !== 'object' || Array.isArray(args)) return reject('动作参数必须是 JSON 对象')
   const allowedKeys = call.name === 'playback_control'
     ? ['command', 'authorizationQuote']
-    : ['query', 'authorizationQuote', 'excludeCurrentTrack', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions', 'continueSelection'] : ['target'])]
+    : ['query', 'authorizationQuote', 'excludeCurrentTrack', 'task', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions', 'continueSelection'] : ['target'])]
   if (Object.keys(args).some((key) => !allowedKeys.includes(key))) return reject('动作参数包含未声明字段')
   const quote = args.authorizationQuote === undefined ? state.userMessage?.trim() : typeof args.authorizationQuote === 'string' ? args.authorizationQuote.trim() : ''
   if (!quote || typeof state.userMessage !== 'string' || !state.userMessage.includes(quote)) {
@@ -75,8 +75,9 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   if (call.name === 'playback_control') {
     return { status: 'AUTHORIZED', source, evidence: quote, parameters: { command: args.command } }
   }
-  let target, conditions
+  let target, conditions, task
   try {
+    task = normalizeMusicTask(args.task)
     target = call.name === 'search_music' ? normalizeTarget(args.target) : null
     conditions = call.name === 'recommend_music' ? normalizeConditions(source === 'ACCEPTED_PROPOSAL' ? state.conversationState.pendingProposal.conditions : args.conditions) : null
     if (call.name === 'recommend_music' && args.continueSelection) {
@@ -95,7 +96,7 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   const uri = playback?.currentTrack?.uri ?? state.currentTrack?.uri
   return {
     status: 'AUTHORIZED', source, evidence: quote,
-    parameters: { query, excludeUris: [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
+    parameters: { query, excludeUris: [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(task ? { task } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
   }
 }
 

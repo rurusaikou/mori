@@ -16,7 +16,7 @@ test('exact search failure never claims another track was selected', () => {
 
 test('failed action responses stay natural without claiming an unconfirmed result', () => {
   assert.match(failedActionResponse({ type: 'playback_control', command: 'NEXT' }, { outcome: 'TIMEOUT' }), /没有及时确认/)
-  assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED' }), /不把当前这首算作搜索结果/)
+  assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED' }), /不把播放器里的歌曲算作搜索结果/)
   assert.doesNotMatch(failedActionResponse({ type: 'music_request', intent: 'RECOMMEND' }, { outcome: 'EXECUTION_FAILED' }), /已经|正在播放/u)
 })
 
@@ -24,4 +24,10 @@ test('selection timeout reports the selected song without claiming that playback
   const text = failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'TIMEOUT', selectedTrack: track })
   assert.match(text, /身骑白马/)
   assert.match(text, /没有确认开始播放/)
+})
+
+test('execution failures explain the failed stage without replacing it with a generic provider error', () => {
+  assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED', failedStage: 'LIBRARY_ACCESS' }), /读取你的音乐库/)
+  assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED', failedStage: 'CATALOG_SEARCH' }), /查询 Spotify/)
+  assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED', failedStage: 'PLAYBACK_REQUEST', selectedTrack: track }), /播放请求没有成功/)
 })

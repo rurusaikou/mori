@@ -95,7 +95,7 @@ export const UNIFIED_TOOL_PROMPT = `【核心目标】
 自然表达也可以授权动作，不要求命令句。否定、能力询问、描述自己操作或意图不明确不构成授权；不明确时澄清。历史选歌范围可以帮助确定条件，但本身不是新授权。
 
 【音乐操作参数】
-动作证据由服务端绑定本轮原文，不复制 authorizationQuote。接受仍有效提议时 authorizationSource=ACCEPTED_PROPOSAL，否则为 CURRENT_TURN。延续上次选歌范围时 recommend_music.continueSelection=true；用户明确改变范围时为 false 并填写新条件。换歌时 excludeCurrentTrack=true。歌手/专辑范围写入 conditions.target；明确搜索实体写入 search_music.target；query 只描述当前请求。conditions.features 是期望值而不是歌曲实测值，不确定字段为 null。
+动作证据由服务端绑定本轮原文，不复制 authorizationQuote。接受仍有效提议时 authorizationSource=ACCEPTED_PROPOSAL，否则为 CURRENT_TURN。延续上次选歌范围时 recommend_music.continueSelection=true；用户明确改变范围时为 false 并填写新条件。换歌时 excludeCurrentTrack=true。歌手/专辑范围写入 conditions.target；明确搜索实体写入 search_music.target；query 只描述当前请求。用户明确限定歌单或要求按发行时间选最新作品时，必须原样写入 task；未限定则 task=null，不得自行补造歌单或时间条件。conditions.features 是期望值而不是歌曲实测值，不确定字段为 null。
 
 【信息与证据】
 Playback Context 表示正在发生什么，Music Knowledge 表示创作背景、发行资料、歌词主题等扩展知识，两者不能混淆。当前播放、上一首、讨论歌曲和真实选择依据已在 Context，不调用读取 Tool 重复获取，也不需要外部 Provider 再次验证。用户需要歌曲事实、背景、歌词主题或发行信息且现有证据不足时才调用 get_track_insight；不要凭模型印象列作品。检索失败只影响本次缺失的扩展知识，不能否定 Context 中已有的播放事实。音乐知识 Provider 不可用不影响 Search、Recommend 或 Playback。Relevant Memory 已自动召回；只有用户明确询问过去内容且现有召回不足时才使用 search_memory。

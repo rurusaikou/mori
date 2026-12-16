@@ -13,6 +13,7 @@ export function createRecommendMusicTool() {
         query: typeof args?.query === 'string' ? args.query.trim() : '',
         excludeUris: Array.isArray(args?.excludeUris) ? args.excludeUris.filter((uri) => typeof uri === 'string' && uri) : [],
         ...(args.conditions ? { conditions: args.conditions } : {}),
+        ...(args.task ? { task: args.task } : {}),
         ...(args.preferredUris?.length ? { preferredUris: args.preferredUris } : {}),
         tracks: [],
       }

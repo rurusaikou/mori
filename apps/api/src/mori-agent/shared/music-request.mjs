@@ -5,6 +5,10 @@ const nullable = (schema) => ({ anyOf: [schema, { type: 'null' }] })
 const schema = (properties) => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false })
 export const targetSchema = nullable(schema(Object.fromEntries(TARGET_KEYS.map((key) => [key, nullable({ type: 'string' })]))))
 export const conditionsSchema = nullable(schema({ target: targetSchema, features: nullable(schema(Object.fromEntries(FEATURE_KEYS.map((key) => [key, nullable({ type: 'number' })])))) }))
+export const taskSchema = nullable(schema({
+  source: schema({ type: { type: 'string', enum: ['ALL_ACCESSIBLE', 'PLAYLIST'] }, playlistId: nullable({ type: 'string' }), playlistName: nullable({ type: 'string' }) }),
+  selection: schema({ strategy: { type: 'string', enum: ['CATALOG_ORDER', 'LATEST_RELEASE'] }, limit: { type: 'integer', enum: [1] } }),
+}))
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v)
 export function normalizeTarget(value) {
   if (value == null) return null
@@ -30,6 +34,22 @@ export function normalizeConditions(value) {
     }))
   }
   return { target, features }
+}
+export function normalizeMusicTask(value) {
+  if (value == null) return null
+  if (!object(value) || Object.keys(value).some((key) => !['source', 'selection'].includes(key))) throw new Error('Invalid music task')
+  const source = value.source
+  const selection = value.selection
+  if (!object(source) || Object.keys(source).some((key) => !['type', 'playlistId', 'playlistName'].includes(key))
+    || !['ALL_ACCESSIBLE', 'PLAYLIST'].includes(source.type)) throw new Error('Invalid music source')
+  const text = (input) => input == null ? null : typeof input === 'string' && input.trim() && input.length <= 200 ? input.trim() : undefined
+  const playlistId = text(source.playlistId)
+  const playlistName = text(source.playlistName)
+  if (playlistId === undefined || playlistName === undefined || (source.type === 'PLAYLIST' && !playlistId && !playlistName)
+    || (source.type === 'ALL_ACCESSIBLE' && (playlistId || playlistName))) throw new Error('Invalid playlist source')
+  if (!object(selection) || Object.keys(selection).some((key) => !['strategy', 'limit'].includes(key))
+    || !['CATALOG_ORDER', 'LATEST_RELEASE'].includes(selection.strategy) || selection.limit !== 1) throw new Error('Invalid music selection')
+  return { source: { type: source.type, playlistId, playlistName }, selection: { strategy: selection.strategy, limit: 1 } }
 }
 export function normalizeFeedback(items) {
   if (!Array.isArray(items)) return []

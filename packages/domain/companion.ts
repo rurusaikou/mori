@@ -3,6 +3,10 @@ import type { MusicTrack, PlaybackState } from './music'
 export type MusicSearchTarget = { title: string | null; artist: string | null; album: string | null; version: string | null }
 export type MusicFeatureTargets = { bpm: number | null; energy: number | null; danceability: number | null; valence: number | null; acousticness: number | null; instrumentalness: number | null }
 export type MusicRecommendationConditions = { target: MusicSearchTarget | null; features: MusicFeatureTargets | null }
+export type MusicTask = {
+  source: { type: 'ALL_ACCESSIBLE' | 'PLAYLIST'; playlistId: string | null; playlistName: string | null }
+  selection: { strategy: 'CATALOG_ORDER' | 'LATEST_RELEASE'; limit: 1 }
+}
 export type MusicFeedback = { track: Pick<MusicTrack, 'uri' | 'title' | 'artist'>; stance: 'LIKE' | 'DISLIKE' | 'SKIP'; scope: 'SESSION' | 'LONG_TERM'; evidence: string; recordedAt: number }
 export type RecommendationEvidence = {
   method: 'LIBRARY_RANKING' | 'CATALOG_RANKING'
@@ -19,9 +23,11 @@ export type MusicActionSummary = {
   lifecycle?: 'SETTLED' | 'TIMED_OUT' | 'CANCELLED'
   intent?: 'SEARCH' | 'RECOMMEND'
   query?: string
+  task?: MusicTask
   command?: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'
   outcome: ActionOutcome
   errorCode?: string
+  failedStage?: ActionFailureStage
   userVisibleReason?: string
   selectedTrack: Pick<MusicTrack, 'uri' | 'title' | 'artist'> | null
   observedPlayback?: ObservedPlayback | null
@@ -29,6 +35,8 @@ export type MusicActionSummary = {
 }
 
 export type ActionOutcome = 'SUCCESS' | 'NO_MATCH' | 'EXECUTION_FAILED' | 'TIMEOUT' | 'CANCELLED'
+export type ActionFailureStage = 'AUTHORIZATION' | 'LIBRARY_ACCESS' | 'CATALOG_SEARCH' | 'TRACK_SELECTION' | 'PLAYBACK_REQUEST' | 'PLAYBACK_CONFIRMATION'
+export type ActionDiagnostics = { candidateCount?: number; matchedCount?: number; retryable?: boolean }
 export type ObservedPlayback = Pick<PlaybackState, 'track' | 'isPlaying' | 'availability'> & { observedAt: number }
 export type MusicActionExecution = {
   outcome: ActionOutcome
@@ -36,6 +44,8 @@ export type MusicActionExecution = {
   observedPlayback: ObservedPlayback | null
   observedBefore?: ObservedPlayback | null
   errorCode?: string
+  failedStage?: ActionFailureStage
+  diagnostics?: ActionDiagnostics
   recommendationEvidence?: RecommendationEvidence | null
 }
 
@@ -65,6 +75,7 @@ export type LastActionResult = {
   status: 'REJECTED' | 'FAILED' | 'SUCCEEDED'
   outcome?: ActionOutcome
   errorCode?: string
+  failedStage?: ActionFailureStage
   userVisibleReason: string
   observedAt: number
 }
@@ -84,7 +95,7 @@ export type ConversationState = {
   /** Mori 明确提出、尚未被用户接受或拒绝的音乐建议。 */
   pendingProposal: PendingMusicProposal | null
   /** Previous selection scope, not permission for a new action. */
-  activeMusicRequest?: { intent: 'SEARCH' | 'RECOMMEND'; query: string; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions } | null
+  activeMusicRequest?: { intent: 'SEARCH' | 'RECOMMEND'; query: string; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; task?: MusicTask } | null
   lastMusicSelection?: MusicActionSummary | null
   musicFeedback?: MusicFeedback[]
   lastActionResult?: LastActionResult | null

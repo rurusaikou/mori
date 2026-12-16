@@ -3,7 +3,7 @@
  * 输入：用户文本、当前 PlaybackState，以及 ExtensionStorage 中的历史数据。
  * 输出：更新后的 ConversationMessage 或 MusicMemory 列表，并写入本地存储。
  */
-import { EMPTY_CONVERSATION_STATE, type ConversationMessage, type ConversationState, type MusicMemory, type MusicActionExecution, type MusicSearchTarget, type MusicRecommendationConditions, type MusicMomentInput, type MusicTrack, type PlaybackState } from '@mori/domain'
+import { EMPTY_CONVERSATION_STATE, type ConversationMessage, type ConversationState, type MusicMemory, type MusicActionExecution, type MusicSearchTarget, type MusicRecommendationConditions, type MusicTask, type MusicMomentInput, type MusicTrack, type PlaybackState } from '@mori/domain'
 import { extensionStorage } from '../storage/extension-storage'
 import type { PendingAgentActionResult } from '../storage/extension-storage'
 import { syncMoment } from './memory-client'
@@ -58,10 +58,10 @@ export async function sendCompanionMessage(
       if (!executeAction) throw new Error('客户端未提供动作执行能力')
       validateV2Action(agentResult.action)
       if (Date.now() >= (agentResult.action.executeBefore ?? 0)) {
-        execution = { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: null, errorCode: 'ACTION_EXPIRED' }
+        execution = { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: null, errorCode: 'ACTION_EXPIRED', failedStage: 'AUTHORIZATION', diagnostics: { retryable: false } }
       } else execution = await executeAction(agentResult.action)
     } catch (error) {
-      execution = { outcome: 'EXECUTION_FAILED', selectedTrack: null, observedPlayback: null, errorCode: 'CLIENT_EXECUTION_FAILED' }
+      execution = { outcome: 'EXECUTION_FAILED', selectedTrack: null, observedPlayback: null, errorCode: 'CLIENT_EXECUTION_FAILED', failedStage: 'AUTHORIZATION', diagnostics: { retryable: false } }
       logError('conversation', 'agent_action_execution_failed', error, { requestId: requestId ?? null, actionId: agentResult.action.actionId ?? null })
     }
     // 缺少新观察时保留 unknown，而不是将请求前的歌曲伪装成本轮已确认结果。
@@ -69,7 +69,7 @@ export async function sendCompanionMessage(
     reply = execution.outcome === 'SUCCESS' || execution.outcome === 'NO_MATCH'
       ? completedActionResponse(agentResult.action, execution.outcome === 'SUCCESS' ? replyTrack : null)
       : failedActionResponse(agentResult.action, execution)
-    logInfo('conversation', 'agent_action_execution_result', { actionId: agentResult.action.actionId ?? null, agentRunId: agentResult.action.agentRunId ?? null, outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, errorCode: execution.errorCode ?? null })
+    logInfo('conversation', 'agent_action_execution_result', { actionId: agentResult.action.actionId ?? null, agentRunId: agentResult.action.agentRunId ?? null, outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, errorCode: execution.errorCode ?? null, failedStage: execution.failedStage ?? null, diagnostics: execution.diagnostics ?? null })
   }
   const changedMusic = execution?.outcome === 'SUCCESS' && agentResult.action && (agentResult.action.type === 'music_request' || ['NEXT', 'PREVIOUS'].includes(agentResult.action.command))
   const discussionTrack = changedMusic ? replyTrack : agentResult.conversationContext?.targetTrack ?? null
@@ -79,8 +79,9 @@ export async function sendCompanionMessage(
     moriMessage.musicAction = {
       actionId: action.actionId!, type: action.type, policyStatus: 'AUTHORIZED',
       lifecycle: execution.outcome === 'TIMEOUT' ? 'TIMED_OUT' : execution.outcome === 'CANCELLED' ? 'CANCELLED' : 'SETTLED',
-      ...(action.type === 'music_request' ? { intent: action.intent, query: action.query } : { command: action.command }),
+      ...(action.type === 'music_request' ? { intent: action.intent, query: action.query, ...(action.task ? { task: action.task } : {}) } : { command: action.command }),
       outcome: execution.outcome, errorCode: execution.errorCode, userVisibleReason: reply,
+      failedStage: execution.failedStage,
       selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback,
       recommendationEvidence: execution.recommendationEvidence,
     }
@@ -99,6 +100,7 @@ export async function sendCompanionMessage(
       tool: agentResult.action.type === 'playback_control' ? 'playback_control' : agentResult.action.intent === 'SEARCH' ? 'search_music' : 'recommend_music',
       status: ['SUCCESS', 'NO_MATCH'].includes(execution.outcome) ? 'SUCCEEDED' : 'FAILED',
       outcome: execution.outcome, ...(execution.errorCode ? { errorCode: execution.errorCode } : {}),
+      ...(execution.failedStage ? { failedStage: execution.failedStage } : {}),
       userVisibleReason: reply, observedAt: Date.now(),
     } } : {}),
   }
@@ -311,7 +313,7 @@ async function sendAgentActionResult(input: PendingAgentActionResult) {
 }
 
 function compactTrack(track: MusicTrack | null | undefined) {
-  return track ? { uri: track.uri, isrc: track.isrc, title: track.title, artist: track.artist, album: track.album } : null
+  return track ? { uri: track.uri, isrc: track.isrc, title: track.title, artist: track.artist, album: track.album, releaseDate: track.releaseDate } : null
 }
 
 export type MusicRequestAction = {
@@ -325,11 +327,12 @@ export type MusicRequestAction = {
   excludeUris: string[]
   target?: MusicSearchTarget
   conditions?: MusicRecommendationConditions
+  task?: MusicTask
   preferredUris?: string[]
   agentRunId?: string
   promptVersion?: string
   actionType?: 'MUSIC_SEARCH' | 'MUSIC_RECOMMEND'
-  parameters?: { query: string; excludeUris: string[]; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; preferredUris?: string[] }
+  parameters?: { query: string; excludeUris: string[]; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; task?: MusicTask; preferredUris?: string[] }
 }
 type PlaybackControlAction = { contractVersion?: 2; actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string; actionType?: 'PLAYBACK_CONTROL'; parameters?: { command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS' } }
 type AgentClientAction = MusicRequestAction | PlaybackControlAction
@@ -354,7 +357,7 @@ function validateV2Action(action: AgentClientAction) {
   }
   const expected = action.intent === 'SEARCH' ? 'MUSIC_SEARCH' : 'MUSIC_RECOMMEND'
   if (action.actionType !== expected || action.parameters?.query !== action.query || !Array.isArray(action.parameters?.excludeUris)) throw new Error('音乐请求 Action Contract 无效')
-  const allowed = action.intent === 'SEARCH' ? ['query', 'excludeUris', 'target'] : ['query', 'excludeUris', 'conditions', 'preferredUris']
+  const allowed = action.intent === 'SEARCH' ? ['query', 'excludeUris', 'target', 'task'] : ['query', 'excludeUris', 'conditions', 'task', 'preferredUris']
   if (Object.keys(action.parameters).some((key) => !allowed.includes(key))) throw new Error('音乐请求 Action 参数包含无效字段')
 }
 

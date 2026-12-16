@@ -4,7 +4,7 @@
  * 输出：统一 RuntimeResponse、状态持久化操作，以及向标签页广播的业务状态。
  */
 import { getCompanionData, saveMusicMemory, sendCompanionMessage, type MusicRequestAction } from '../companion/companion-service'
-import type { ConversationMessage, MusicTrack, MusicActionExecution, MusicFeatures, RecommendationEvidence } from '@mori/domain'
+import type { ActionDiagnostics, ActionFailureStage, ConversationMessage, MusicTrack, MusicActionExecution, MusicFeatures, RecommendationEvidence } from '@mori/domain'
 import { syncListeningTransition } from '../companion/memory-client'
 import type { RuntimeRequest, RuntimeResponse, TabMessage } from '../shared/messages'
 import { broadcastTabMessage } from '../shared/tab-messaging'
@@ -13,7 +13,7 @@ import { MusicController } from './music-controller'
 import { analyzeMusicPreference, getMusicPreferenceState } from './music-preference-service'
 import { PresenceController } from './presence-controller'
 import { logError, logInfo } from './logger'
-import { matchesMusicTarget } from './music-search-ranking.mjs'
+import { matchesMusicTarget, normalizeMusicSearchText } from './music-search-ranking.mjs'
 import { eligibleTracks, resolveSearchCandidates, rankRecommendations } from './music-recommendation-ranking.mjs'
 
 const music = new MusicController()
@@ -121,6 +121,8 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
         const execute = async () => sendCompanionMessage(message.text, music.state, async (request) => {
           let selectedTrack: MusicTrack | null = null
           let recommendationEvidence: RecommendationEvidence | null = null
+          let diagnostics: ActionDiagnostics | undefined
+          let failedStage: ActionFailureStage = 'AUTHORIZATION'
           let observedBefore: Awaited<ReturnType<MusicController['observePlayback']>> = null
           const identity = { actionId: request.actionId, agentRunId: request.agentRunId ?? null }
           const expired = () => Date.now() >= (request.executeBefore ?? 0)
@@ -128,10 +130,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
             if (expired()) return { outcome: 'TIMEOUT', selectedTrack, observedPlayback: null, errorCode: 'ACTION_EXPIRED' } satisfies MusicActionExecution
             if (request.type === 'playback_control') {
               logInfo('conversation', 'agent_playback_control_started', { ...identity, command: request.command })
+              failedStage = 'PLAYBACK_CONFIRMATION'
               observedBefore = await music.observePlayback()
               if (!observedBefore?.track) throw new Error('没有确认可控制的播放状态')
               if (expired()) return { outcome: 'TIMEOUT', selectedTrack, observedPlayback: observedBefore, observedBefore, errorCode: 'ACTION_EXPIRED' } satisfies MusicActionExecution
               const previousUri = observedBefore.track.uri
+              failedStage = 'PLAYBACK_REQUEST'
               if (request.command === 'PAUSE' || request.command === 'RESUME') {
                 const expected = request.command === 'RESUME'
                 if (observedBefore.isPlaying !== expected) await music.toggle()
@@ -140,31 +144,39 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
                 await music.command(request.command === 'NEXT' ? 'next' : 'previous')
                 await music.confirmTrackChanged(previousUri)
               }
+              failedStage = 'PLAYBACK_CONFIRMATION'
               const observedPlayback = await music.observePlayback()
               const valid = observedPlayback?.track && (request.command === 'PAUSE' ? !observedPlayback.isPlaying : request.command === 'RESUME' ? observedPlayback.isPlaying : observedPlayback.track.uri !== previousUri)
               const outcome = valid ? 'SUCCESS' : 'TIMEOUT'
               logInfo('conversation', 'agent_playback_control_completed', { ...identity, command: request.command, outcome, observedPlayback })
-              return { outcome, selectedTrack, observedPlayback, observedBefore, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED' }) } satisfies MusicActionExecution
+              return { outcome, selectedTrack, observedPlayback, observedBefore, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED', failedStage, diagnostics: { retryable: true } }) } satisfies MusicActionExecution
             }
             logInfo('conversation', 'agent_music_action_started', { ...identity, intent: request.intent, query: request.query, excludeCount: request.excludeUris.length })
-            const { candidates: available, evidence } = await findMusicCandidates(request)
+            failedStage = 'TRACK_SELECTION'
+            const { candidates: available, evidence, diagnostics: selectionDiagnostics } = await findMusicCandidates(request)
+            diagnostics = selectionDiagnostics
             recommendationEvidence = evidence
             const track = available[0] ?? null
-            if (!track) return { outcome: 'NO_MATCH', selectedTrack: null, observedPlayback: await music.observePlayback() } satisfies MusicActionExecution
+            if (!track) return { outcome: 'NO_MATCH', selectedTrack: null, observedPlayback: await music.observePlayback(), failedStage: 'TRACK_SELECTION', diagnostics } satisfies MusicActionExecution
             if (expired()) return { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: await music.observePlayback(), errorCode: 'ACTION_EXPIRED' } satisfies MusicActionExecution
             selectedTrack = track
             logInfo('conversation', 'agent_music_candidate_selected', { ...identity, candidateCount: available.length, recommendationEvidence, uri: track.uri, title: track.title, artist: track.artist })
             pendingListeningSource = 'agent_selected'
             // 继续复用可信候选导航队列，首项始终为实际选中的 URI。
             const navigationQueue = [track, ...available.filter((item) => item.uri !== track.uri)].slice(0, 50)
+            failedStage = 'PLAYBACK_REQUEST'
             await music.playUri(track.uri, undefined, track, navigationQueue)
+            failedStage = 'PLAYBACK_CONFIRMATION'
             const observedPlayback = await music.confirmPlaybackObservation(track.uri)
             const valid = observedPlayback?.track?.uri === track.uri && observedPlayback.isPlaying
             if (valid) logInfo('conversation', 'agent_track_played', { ...identity, status: 'PLAYING', uri: observedPlayback.track?.uri, title: observedPlayback.track?.title, artist: observedPlayback.track?.artist })
-            return { outcome: valid ? 'SUCCESS' : 'TIMEOUT', selectedTrack, observedPlayback, recommendationEvidence, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED' }) } satisfies MusicActionExecution
+            return { outcome: valid ? 'SUCCESS' : 'TIMEOUT', selectedTrack, observedPlayback, recommendationEvidence, diagnostics, ...(valid ? {} : { errorCode: 'PLAYBACK_NOT_CONFIRMED', failedStage, diagnostics: { ...diagnostics, retryable: true } }) } satisfies MusicActionExecution
           } catch (error) {
-            logError('conversation', 'agent_action_failed', error, identity)
-            return { outcome: 'EXECUTION_FAILED', selectedTrack, recommendationEvidence, observedPlayback: await music.observePlayback(), observedBefore, errorCode: 'PROVIDER_ACTION_FAILED' } satisfies MusicActionExecution
+            const classified = actionFailure(error, failedStage, diagnostics)
+            logError('conversation', 'agent_action_failed', error, { ...identity, ...classified })
+            // 失败后的状态观察只是补充证据，不能覆盖原始失败分类；播放器不可读时保留 unknown。
+            const observedPlayback = await music.observePlayback().catch(() => null)
+            return { outcome: 'EXECUTION_FAILED', selectedTrack, recommendationEvidence, observedPlayback, observedBefore, ...classified } satisfies MusicActionExecution
           }
         }, broadcastCompanionData, requestId, (event) => {
           void broadcastTabMessage({ type: 'MORI_CHAT_STREAM', requestId, ...event })
@@ -248,12 +260,19 @@ async function closeMoriEverywhere(source: 'toolbar') {
   logInfo('user_event', 'mori_closed', { source, playbackStopped: !music.state.isPlaying })
 }
 
-async function findMusicCandidates(request: MusicRequestAction): Promise<{ candidates: MusicTrack[]; evidence: RecommendationEvidence | null }> {
-  // Full readable library, not the preference-analysis sample or UI cache.
-  const library = await music.getSearchableLibraryTracks()
-  const search = (query: string) => music.searchTracks(query, 50)
+async function findMusicCandidates(request: MusicRequestAction): Promise<{ candidates: MusicTrack[]; evidence: RecommendationEvidence | null; diagnostics: ActionDiagnostics }> {
+  // Source scope is part of the task contract. Do not silently widen a named playlist to the
+  // whole library: that would return a plausible song while violating the user's actual task.
+  let library: MusicTrack[]
+  try { library = await taskLibrary(request) }
+  catch (error) { throw new MusicActionStageError('LIBRARY_ACCESS', 'LIBRARY_ACCESS_FAILED', true, error) }
+  const search = async (query: string) => {
+    try { return await music.searchTracks(query, 50) }
+    catch (error) { throw new MusicActionStageError('CATALOG_SEARCH', 'CATALOG_SEARCH_FAILED', true, error) }
+  }
   if (request.intent === 'SEARCH') {
-    const candidates = await resolveSearchCandidates({ library, search, query: request.query, target: request.target, excluded: request.excludeUris })
+    let candidates = await resolveSearchCandidates({ library, search: request.task?.source.type === 'PLAYLIST' ? async () => [] : search, query: request.query, target: request.target, excluded: request.excludeUris })
+    candidates = applyTaskSelection(candidates, request)
     const selected = candidates[0]
     const source = selected?.catalogSource
     const evidence: RecommendationEvidence | null = selected && (source === 'user_library' || source === 'spotify_search') ? {
@@ -261,13 +280,13 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
       candidateCount: candidates.length, reasons: [source === 'user_library' ? '从用户曲库检索' : '从 Spotify 目录检索', '按本次目录查询匹配排序，选择首个可播放候选'],
       missingFeatures: [], matchedFeatures: [],
     } : null
-    return { candidates, evidence }
+    return { candidates, evidence, diagnostics: { candidateCount: library.length, matchedCount: candidates.length, retryable: false } }
   }
   const target = request.conditions?.target
   let candidates = eligibleTracks(library, request.excludeUris).filter((track) => matchesMusicTarget(track, target)).map((track): MusicTrack => ({ ...track, catalogSource: 'user_library' }))
   // Only a concrete catalog entity can trigger Spotify Search. Open mood requests are ranking goals.
   if (!candidates.length && target) candidates = await resolveSearchCandidates({ library: [], search, query: '', target, excluded: request.excludeUris })
-  if (!candidates.length) return { candidates: [], evidence: null }
+  if (!candidates.length) return { candidates: [], evidence: null, diagnostics: { candidateCount: library.length, matchedCount: 0, retryable: false } }
   const profile = await extensionStorage.getMusicPreference()
   const featuresByIsrc: Record<string, MusicFeatures> = {}
   const isrcs = [...new Set(candidates.map((track) => track.isrc?.replaceAll('-', '').toUpperCase()).filter((value): value is string => typeof value === 'string' && /^[A-Z0-9]{12}$/.test(value)))]
@@ -281,7 +300,40 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
     }
   } catch (error) { logError('conversation', 'music_feature_cache_unavailable', error) }
   const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: request.conditions, excluded: request.excludeUris, preferred: request.preferredUris })
-  return { candidates: ranked.slice(0, 50).map((entry) => entry.track), evidence: ranked[0]?.evidence ?? null }
+  const selected = applyTaskSelection(ranked.slice(0, 50).map((entry) => entry.track), request)
+  return { candidates: selected, evidence: ranked[0]?.evidence ?? null, diagnostics: { candidateCount: candidates.length, matchedCount: selected.length, retryable: false } }
+}
+
+async function taskLibrary(request: MusicRequestAction) {
+  if (request.task?.source.type !== 'PLAYLIST') return music.getSearchableLibraryTracks()
+  const playlists = await music.getUserPlaylists()
+  const requested = request.task.source
+  const playlist = requested.playlistId
+    ? playlists.find((item) => item.id === requested.playlistId)
+    : playlists.find((item) => normalizeMusicSearchText(item.name) === normalizeMusicSearchText(requested.playlistName ?? ''))
+  if (!playlist || playlist.isAccessible === false) throw new MusicActionStageError('LIBRARY_ACCESS', 'PLAYLIST_NOT_ACCESSIBLE', false, new Error('指定歌单不可访问'))
+  return music.getPlaylistTracks(playlist.id)
+}
+
+function applyTaskSelection(candidates: MusicTrack[], request: MusicRequestAction) {
+  if (request.task?.selection.strategy !== 'LATEST_RELEASE') return candidates
+  const dated = candidates.filter((track) => /^\d{4}(?:-\d{2})?(?:-\d{2})?$/u.test(track.releaseDate ?? ''))
+  if (candidates.length && !dated.length) throw new MusicActionStageError('TRACK_SELECTION', 'RELEASE_DATE_UNAVAILABLE', false, new Error('候选歌曲缺少发行日期'))
+  return dated.sort((a, b) => String(b.releaseDate).localeCompare(String(a.releaseDate))).slice(0, request.task.selection.limit)
+}
+
+class MusicActionStageError extends Error {
+  constructor(public failedStage: ActionFailureStage, public errorCode: string, public retryable: boolean, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+  }
+}
+
+function actionFailure(error: unknown, fallbackStage: ActionFailureStage, diagnostics?: ActionDiagnostics) {
+  if (error instanceof MusicActionStageError) return { failedStage: error.failedStage, errorCode: error.errorCode, diagnostics: { ...diagnostics, retryable: error.retryable } }
+  const errorCode = fallbackStage === 'PLAYBACK_REQUEST' ? 'PLAYBACK_REQUEST_FAILED'
+    : fallbackStage === 'PLAYBACK_CONFIRMATION' ? 'PLAYBACK_OBSERVATION_FAILED'
+      : fallbackStage === 'TRACK_SELECTION' ? 'TRACK_SELECTION_FAILED' : 'CLIENT_EXECUTION_FAILED'
+  return { failedStage: fallbackStage, errorCode, diagnostics: { ...diagnostics, retryable: fallbackStage !== 'TRACK_SELECTION' } }
 }
 
 function logUserEvent(message: RuntimeRequest & { target?: string }) {
