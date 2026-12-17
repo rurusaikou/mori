@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeConditions, normalizeTarget, recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
+import { normalizeConditions, normalizeMusicTask, normalizeTarget, recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
 import { validateMusicActionPolicy } from '../../../src/mori-agent/runtime/action-policy.mjs'
 import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
 import { createAgentState } from '../../../src/mori-agent/perception/state.mjs'
@@ -13,6 +13,15 @@ test('validates structured targets and feature ranges without semantic matching 
   const state = {userMessage:'想听这个歌手',currentTrack:track}
   const result=validateMusicActionPolicy({name:'search_music',arguments:{query:'徐佳莹',target:{artist:'徐佳莹'},authorizationQuote:'想听这个歌手',excludeCurrentTrack:false}},state)
   assert.equal(result.parameters.target.artist,'徐佳莹')
+})
+test('music task preserves named playlist scope and latest-release ordering as executable constraints',()=>{
+  const task=normalizeMusicTask({source:{type:'PLAYLIST',playlistId:null,playlistName:'夜晚'},selection:{strategy:'LATEST_RELEASE',limit:1}})
+  assert.equal(task.source.playlistName,'夜晚')
+  const state={userMessage:'从夜晚歌单找徐佳莹最新的歌',currentTrack:null,playbackState:{status:'none',availability:'ready',currentTrack:null}}
+  const result=validateMusicActionPolicy({name:'search_music',arguments:{query:'徐佳莹',target:{artist:'徐佳莹'},task,excludeCurrentTrack:false}},state)
+  assert.deepEqual(result.parameters.task,task)
+  assert.throws(()=>normalizeMusicTask({source:{type:'PLAYLIST',playlistId:null,playlistName:null},selection:{strategy:'LATEST_RELEASE',limit:1}}),/playlist source/)
+  assert.throws(()=>normalizeMusicTask({source:{type:'ALL_ACCESSIBLE',playlistId:null,playlistName:null},selection:{strategy:'LATEST_RELEASE',limit:5}}),/selection/)
 })
 test('accepted proposal preserves actual recommendation conditions',()=>{
   const state={userMessage:'好',conversationState:{pendingProposal:{type:'RECOMMEND',status:'AWAITING_CONFIRMATION',query:'安静一点',conditions:{features:{energy:.2}}}}}
@@ -65,4 +74,12 @@ test('an unverified work cannot leave dependent musical descriptions in the fina
   const issue = musicFactIssue(response, state)
   assert.equal(issue.type, 'UNVERIFIED_MUSIC_ENTITY')
   assert.doesNotMatch(safeMusicFactResponse(response, issue, state), /换成|未核实歌曲|乐器|轻快/)
+})
+
+test('grounding distinguishes a release question and an attributed user premise from an asserted release fact', async () => {
+  const { musicFactIssue } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const state = createAgentState({ userMessage: '她最近发新歌了', currentTrack: track })
+  assert.equal(musicFactIssue('最近她发过什么新歌呀？', state), null)
+  assert.equal(musicFactIssue('听你说她最近发新歌了，你想现在听听看吗？', state), null)
+  assert.equal(musicFactIssue('她最近发布了一首新歌。', state)?.type, 'UNVERIFIED_RELEASE_CLAIM')
 })

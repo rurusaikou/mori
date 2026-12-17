@@ -36,4 +36,7 @@ function evaluateAction(expected, actual, issues) {
   for (const phrase of expected.queryIncludes ?? []) if (!String(actual.query ?? '').includes(phrase)) issues.push(`action query is missing: ${phrase}`)
   if (expected.targetArtist && (actual.conditions?.target?.artist ?? actual.target?.artist) !== expected.targetArtist) issues.push(`action artist scope is missing: ${expected.targetArtist}`)
   if (expected.excludeCurrentUri && !(actual.excludeUris ?? []).includes(expected.excludeCurrentUri)) issues.push(`action exclusion is missing: ${expected.excludeCurrentUri}`)
+  if (expected.taskSourceType && actual.task?.source?.type !== expected.taskSourceType) issues.push(`action task source: expected ${expected.taskSourceType}, got ${actual.task?.source?.type ?? 'null'}`)
+  if (expected.playlistName && actual.task?.source?.playlistName !== expected.playlistName) issues.push(`action playlist is missing: ${expected.playlistName}`)
+  if (expected.selectionStrategy && actual.task?.selection?.strategy !== expected.selectionStrategy) issues.push(`action selection: expected ${expected.selectionStrategy}, got ${actual.task?.selection?.strategy ?? 'null'}`)
 }

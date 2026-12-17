@@ -56,7 +56,8 @@ export function musicFactIssue(response, state) {
     return { type: 'UNVERIFIED_MUSIC_ENTITY', titles: introducedTitles }
   }
   if (hasUnverifiedPerformerClaim(value, state)) return { type: 'UNVERIFIED_PERFORMER_RELATION' }
-  if (hasMusicReleaseClaim(value) && !hasVerifiedReleaseEvidence(value, state)) return { type: 'UNVERIFIED_RELEASE_CLAIM' }
+  if (hasMusicReleaseClaim(value) && !attributesReleaseClaimToUser(value, state.userMessage)
+    && !hasVerifiedReleaseEvidence(value, state)) return { type: 'UNVERIFIED_RELEASE_CLAIM' }
   return null
 }
 
@@ -181,7 +182,17 @@ function attributesTitleToUser(response, title) {
 }
 
 function hasMusicReleaseClaim(value) {
-  return /(?:19|20)\d{2}年.{0,12}(?:发行|发布|发售|推出|上线|上架)|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2}.{0,12}(?:发行|发布|发售|推出|上线|上架)|\d{1,2}月\d{1,2}(?:日|号).{0,12}(?:发行|发布|发售|推出|上线|上架)|(?:明天|后天|即将|马上|近期|最近|本周|这周|下周|今年|今年内).{0,12}(?:发|发行|发布|发售|推出|上线|上架).{0,12}(?:新专|专辑|新歌|单曲)?|(?:新专|专辑|新歌|单曲).{0,12}(?:发行|发布|发售|推出|上线|上架)/u.test(value)
+  // Guard declarative claims only. A question such as “最近她发了什么新歌？” asks for
+  // evidence; treating the question itself as a claim would erase a valid conversational turn.
+  return String(value ?? '').split(/(?<=[。！？!?\n])/u).some((sentence) => {
+    if (/[?？]/u.test(sentence)) return false
+    return /(?:19|20)\d{2}年.{0,12}(?:发行|发布|发售|推出|上线|上架)|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2}.{0,12}(?:发行|发布|发售|推出|上线|上架)|\d{1,2}月\d{1,2}(?:日|号).{0,12}(?:发行|发布|发售|推出|上线|上架)|(?:明天|后天|即将|马上|近期|最近|本周|这周|下周|今年|今年内).{0,12}(?:发|发行|发布|发售|推出|上线|上架).{0,12}(?:新专|专辑|新歌|单曲)?|(?:新专|专辑|新歌|单曲).{0,12}(?:发行|发布|发售|推出|上线|上架)/u.test(sentence)
+  })
+}
+
+function attributesReleaseClaimToUser(response, userMessage) {
+  const userHasReleaseClaim = hasMusicReleaseClaim(userMessage)
+  return userHasReleaseClaim && /(?:你说|你提到|听你说|按你刚才说的|你刚才提到).{0,40}(?:新专|专辑|新歌|单曲|发行|发布|上线|上架)/u.test(response)
 }
 
 function hasVerifiedReleaseEvidence(value, state) {

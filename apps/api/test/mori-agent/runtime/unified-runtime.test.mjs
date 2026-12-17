@@ -825,7 +825,7 @@ test('P0 pending client action ends after one conversation-model call without a 
   assert.equal(result.finalResponse, '好，我先试着暂停，等播放器确认一下。')
 })
 
-test('P1 pending client action streams a deterministic plan without provisional model prose', async () => {
+test('P1 pending client action exposes Tool status but does not stream the internal planned response', async () => {
   const agentLlm = async () => { throw new Error('stream path expected') }
   agentLlm.stream = async (_request, onEvent) => ({
     content: '', model: 'stream-model', tokenUsage: null,
@@ -843,8 +843,7 @@ test('P1 pending client action streams a deterministic plan without provisional 
   const events = []
   await runtime.execute({ ...base, userMessage: '切下一首', conversationHistory: [] }, { onStreamEvent: (event) => events.push(event) })
 
-  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start', 'delta'])
-  assert.match(events.at(-1).text, /切到下一首/)
+  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start'])
 })
 
 test('P1 music proposal is persisted as explicit non-executed state', async () => {

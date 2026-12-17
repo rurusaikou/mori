@@ -472,7 +472,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         ?? (correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant) : null)
       const immediateIssue = correction || evidenceScopedResponse ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
       const immediateResponse = immediateIssue ? safeMusicFactResponse(immediateCandidate ?? '', immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate
-      if (immediateResponse) onStreamEvent?.({ type: 'delta', text: immediateResponse })
+      // A side-effect plan is an internal hand-off, not a user-visible response. Keep the Tool
+      // status on screen until Extension execution produces the confirmed final message.
+      if (immediateResponse && !action) onStreamEvent?.({ type: 'delta', text: immediateResponse })
       if (immediateResponse) capabilityStage(logRun, 'agent_flow_result', {
         status: correction ? 'MUSIC_FACT_CORRECTION_ACKNOWLEDGED' : action ? 'ACTION_PLANNED' : proposal ? 'PROPOSAL_CREATED' : actionRejection ? 'ACTION_REJECTED' : 'TOOL_COMPLETED',
         response: immediateResponse, action: action ?? null,
@@ -758,7 +760,7 @@ function shouldBufferMusicFactStream(agentState) {
   const previousAssistant = agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? ''
   // 只缓冲明确涉及事实核对的轮次；普通陪伴和主观感受继续实时流式。
   return isMusicFactCorrection(latest)
-    || /《[^》]+》|(?:谁唱|哪张专辑|发行|发新专|新专辑|新歌|歌手|作品|收录)/u.test(latest)
+    || /[?？].*(?:谁唱|哪张专辑|何时|什么时候|发行|新专辑|新歌|作品|收录)|(?:谁唱|哪张专辑|何时|什么时候|什么新歌|哪些作品).*[?？]?/u.test(latest)
     || (extractQuotedMusicTitle(previousAssistant) && /(?:没有|不是|不对|错)/u.test(latest))
 }
 

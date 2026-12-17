@@ -115,6 +115,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
         return getCompanionData()
       case 'MORI_SEND_MESSAGE': {
         const requestId = typeof message.requestId === 'string' ? message.requestId : crypto.randomUUID()
+        let awaitingClientActionResult = false
         // Brain 先判断三类场景；只有返回 music_request 时才在 Action 层访问曲库/Spotify。
         // 普通聊天不再由 Extension 猜测意图，也不会预加载数百首候选。
         logInfo('conversation', 'chat_request_received', { requestId, text: message.text })
@@ -179,6 +180,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
             return { outcome: 'EXECUTION_FAILED', selectedTrack, recommendationEvidence, observedPlayback, observedBefore, ...classified } satisfies MusicActionExecution
           }
         }, broadcastCompanionData, requestId, (event) => {
+          if (event.phase === 'tool_start' && ['search_music', 'recommend_music', 'playback_control'].includes(event.toolName ?? '')) awaitingClientActionResult = true
+          // Defense in depth for Graph/Legacy and mixed-version APIs: side-effect plans stay in
+          // diagnostics and the HTTP contract. Only the confirmed client result enters chat.
+          if (event.phase === 'delta' && awaitingClientActionResult) return
           void broadcastTabMessage({ type: 'MORI_CHAT_STREAM', requestId, ...event })
         })
         chatQueue = chatQueue.catch(() => undefined).then(execute)
@@ -265,7 +270,10 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
   // whole library: that would return a plausible song while violating the user's actual task.
   let library: MusicTrack[]
   try { library = await taskLibrary(request) }
-  catch (error) { throw new MusicActionStageError('LIBRARY_ACCESS', 'LIBRARY_ACCESS_FAILED', true, error) }
+  catch (error) {
+    if (error instanceof MusicActionStageError) throw error
+    throw new MusicActionStageError('LIBRARY_ACCESS', 'LIBRARY_ACCESS_FAILED', true, error)
+  }
   const search = async (query: string) => {
     try { return await music.searchTracks(query, 50) }
     catch (error) { throw new MusicActionStageError('CATALOG_SEARCH', 'CATALOG_SEARCH_FAILED', true, error) }
@@ -285,7 +293,7 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
   const target = request.conditions?.target
   let candidates = eligibleTracks(library, request.excludeUris).filter((track) => matchesMusicTarget(track, target)).map((track): MusicTrack => ({ ...track, catalogSource: 'user_library' }))
   // Only a concrete catalog entity can trigger Spotify Search. Open mood requests are ranking goals.
-  if (!candidates.length && target) candidates = await resolveSearchCandidates({ library: [], search, query: '', target, excluded: request.excludeUris })
+  if (!candidates.length && target && request.task?.source.type !== 'PLAYLIST') candidates = await resolveSearchCandidates({ library: [], search, query: '', target, excluded: request.excludeUris })
   if (!candidates.length) return { candidates: [], evidence: null, diagnostics: { candidateCount: library.length, matchedCount: 0, retryable: false } }
   const profile = await extensionStorage.getMusicPreference()
   const featuresByIsrc: Record<string, MusicFeatures> = {}
@@ -301,7 +309,8 @@ async function findMusicCandidates(request: MusicRequestAction): Promise<{ candi
   } catch (error) { logError('conversation', 'music_feature_cache_unavailable', error) }
   const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: request.conditions, excluded: request.excludeUris, preferred: request.preferredUris })
   const selected = applyTaskSelection(ranked.slice(0, 50).map((entry) => entry.track), request)
-  return { candidates: selected, evidence: ranked[0]?.evidence ?? null, diagnostics: { candidateCount: candidates.length, matchedCount: selected.length, retryable: false } }
+  const selectedEvidence = selected[0] ? ranked.find((entry) => entry.track.uri === selected[0].uri)?.evidence : null
+  return { candidates: selected, evidence: selectedEvidence ?? null, diagnostics: { candidateCount: candidates.length, matchedCount: selected.length, retryable: false } }
 }
 
 async function taskLibrary(request: MusicRequestAction) {

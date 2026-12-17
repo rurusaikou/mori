@@ -12,17 +12,27 @@ type Props = {
   sending: boolean
   sendError: string
   streamingText?: string
+  streamTargetText?: string
   streamToolName?: string
 }
 
-export function ChatPanel({ messages, onSend, sending, sendError, streamingText = '', streamToolName }: Props) {
+export function ChatPanel({ messages, onSend, sending, sendError, streamingText = '', streamTargetText = '', streamToolName }: Props) {
   const [draft, setDraft] = useState('')
   const conversationRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const wasSending = useRef(sending)
   const streamedThisTurn = useRef(false)
   const [revealingId, setRevealingId] = useState<string | null>(null)
-  const visibleMessages = useMemo(() => messages.filter((message) => message.text?.trim()), [messages])
+  const visibleMessages = useMemo(() => {
+    const filtered = messages.filter((message) => message.text?.trim())
+    // Once the API result is persisted, the same answer exists both as a complete message and as
+    // the visual stream buffer. Hide only that trailing duplicate until the buffer is exhausted.
+    if (sending && streamTargetText) {
+      const latest = filtered.at(-1)
+      if (latest?.role === 'mori' && latest.text.trim() === streamTargetText.trim()) return filtered.slice(0, -1)
+    }
+    return filtered
+  }, [messages, sending, streamTargetText])
 
   useEffect(() => {
     if (streamingText) streamedThisTurn.current = true

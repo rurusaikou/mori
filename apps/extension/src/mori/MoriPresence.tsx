@@ -12,7 +12,7 @@ import { sendRuntimeRequest } from '../shared/runtime-client'
 
 type DragState = { id: number; startX: number; startY: number; left: number; top: number; moved: boolean }
 type PanelMode = 'closed' | 'mini' | 'full'
-type ChatStreamState = { requestId: string; active: boolean; text: string; toolName?: string }
+type ChatStreamState = { requestId: string; active: boolean; text: string; visibleText: string; toolName?: string }
 
 const PANEL_GAP = 6
 const VIEWPORT_MARGIN = 16
@@ -60,10 +60,10 @@ export function MoriPresence() {
       if (message.type === 'MORI_COMPANION_DATA') { setMessages(message.messages); setMemories(message.memories) }
       if (message.type === 'MORI_CHAT_STREAM') {
         setChatStream((current) => {
-          if (message.phase === 'complete') return current?.requestId === message.requestId ? null : current
-          const base = current?.requestId === message.requestId ? current : { requestId: message.requestId, active: true, text: '' }
+          const base = current?.requestId === message.requestId ? current : { requestId: message.requestId, active: true, text: '', visibleText: '' }
+          if (message.phase === 'complete') return { ...base, active: false, toolName: undefined }
           if (message.phase === 'reset' || message.phase === 'tool_start' || message.phase === 'started') {
-            return { ...base, active: true, text: '', toolName: message.phase === 'tool_start' ? message.toolName : undefined }
+            return { ...base, active: true, text: '', visibleText: '', toolName: message.phase === 'tool_start' ? message.toolName : undefined }
           }
           if (message.phase === 'delta') return { ...base, active: true, text: `${base.text}${message.text ?? ''}`, toolName: undefined }
           return base
@@ -73,6 +73,28 @@ export function MoriPresence() {
     chrome.runtime.onMessage.addListener(listener)
     return () => chrome.runtime.onMessage.removeListener(listener)
   }, [])
+
+  useEffect(() => {
+    if (!chatStream) return
+    if (chatStream.visibleText.length < chatStream.text.length) {
+      // Provider delta sizes are transport details: one delta may contain a whole sentence.
+      // Consume the accumulated target one Unicode code point at a time so visual streaming is
+      // stable across local/cloud models without delaying the network reader.
+      const timer = window.setTimeout(() => setChatStream((current) => {
+        if (!current || current.requestId !== chatStream.requestId) return current
+        const visibleLength = Array.from(current.visibleText).length
+        const target = Array.from(current.text)
+        return { ...current, visibleText: target.slice(0, visibleLength + 1).join('') }
+      }), 24)
+      return () => window.clearTimeout(timer)
+    }
+    // Keep the streamed bubble until every buffered character was painted. The persisted Mori
+    // message is already stored underneath and becomes visible only after this hand-off.
+    if (!chatStream.active && chatStream.visibleText === chatStream.text) {
+      const timer = window.setTimeout(() => setChatStream((current) => current?.requestId === chatStream.requestId ? null : current), 80)
+      return () => window.clearTimeout(timer)
+    }
+  }, [chatStream])
 
   useEffect(() => {
     if (panelMode === 'closed') return
@@ -184,14 +206,15 @@ export function MoriPresence() {
     const requestId = crypto.randomUUID()
     const optimisticId = `pending-${requestId}`
     const optimisticMessage: ConversationMessage = { id: optimisticId, role: 'user', text, createdAt: new Date().toISOString() }
-    setChatStream({ requestId, active: true, text: '' })
+    setChatStream({ requestId, active: true, text: '', visibleText: '' })
     // Runtime/LLM 可能需要数十秒；发送页必须先显示用户原话，不能只留下“正在想”。
     // 后台广播或最终响应随后用已持久化的正式消息列表替换这条临时记录。
     setMessages((current) => [...current.filter((message) => message.id !== optimisticId), optimisticMessage])
     try {
       const result = await sendRuntimeRequest<{ messages: ConversationMessage[] }>({ type: 'MORI_SEND_MESSAGE', text, requestId })
       setMessages(result.messages)
-      setChatStream((current) => current?.requestId === requestId ? null : current)
+      // The stream-complete event owns the visual hand-off. Clearing here would reveal the
+      // persisted full paragraph before the character buffer has finished painting.
     } catch (error) {
       // 若后台已完成“用户消息先落库”并发出广播，正式 ID 会保留；只移除本页临时 ID。
       setMessages((current) => current.filter((message) => message.id !== optimisticId))

@@ -19,7 +19,7 @@ type Props = {
   spotifyConnected: boolean
   messages: ConversationMessage[]
   memories: MusicMemory[]
-  chatStream?: { active: boolean; text: string; toolName?: string } | null
+  chatStream?: { active: boolean; text: string; visibleText: string; toolName?: string } | null
   settingsOpen: boolean
   onOpenSettings: () => void
   onCloseSettings: () => void
@@ -49,7 +49,7 @@ export function PlayerCard({ playback, spotifyConnected, messages, memories, cha
   const [chatError, setChatError] = useState('')
   const [momentOpen, setMomentOpen] = useState(false)
   const playbackMode: PlaybackMode = playback.shuffle ? 'shuffle' : playback.repeatMode
-  const chatBusy = chatSending || Boolean(chatStream?.active)
+  const chatBusy = chatSending || Boolean(chatStream)
   const visibleFeedback = feedback.startsWith('播放模式：') ? modeLabel(playbackMode) : feedback
 
   useEffect(() => {
@@ -144,7 +144,7 @@ export function PlayerCard({ playback, spotifyConnected, messages, memories, cha
 
     <main className="card-content">
       {view === 'playlists' && <PlaylistPanel playback={playback} getPlaylists={onGetPlaylists} hasLibraryCache={onHasLibraryCache} refreshLibrary={onRefreshLibrary} getPlaylistTracks={onGetPlaylistTracks} playUri={onPlayUri} />}
-      {view === 'chat' && <ChatPanel messages={messages} onSend={sendChatMessage} sending={chatBusy} sendError={chatError} streamingText={chatStream?.text ?? ''} streamToolName={chatStream?.toolName} />}
+      {view === 'chat' && <ChatPanel messages={messages} onSend={sendChatMessage} sending={chatBusy} sendError={chatError} streamingText={chatStream?.visibleText ?? ''} streamTargetText={chatStream?.text ?? ''} streamToolName={chatStream?.toolName} />}
       {view === 'moments' && <MomentPanel memories={memories} />}
     </main>
     </>}
