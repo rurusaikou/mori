@@ -1,11 +1,11 @@
-import { normalizeMusicTask, normalizeRecommendationEvidence } from '../shared/music-request.mjs'
+import { normalizeMusicQuery, normalizeMusicTask, normalizeRecommendationEvidence } from '../shared/music-request.mjs'
 /**
  * 作用：校验并组装一次 Agent Run 的只读上下文，避免 Tool 自行访问产品状态。
  * 输入：userMessage、currentTrack、conversationHistory、fakeMemory、timeZone。
  * 输出：冻结的 AgentState，供模型决策和三个 Tool 显式使用。
  */
 import { noExtra, object, text } from '../shared/executor.mjs'
-import { EMPTY_CONVERSATION_STATE, normalizeConversationState } from './conversation-state.mjs'
+import { EMPTY_CONVERSATION_STATE, normalizeConversationState, normalizeQueryResult } from './conversation-state.mjs'
 
 export function createAgentState(input) {
   object(input)
@@ -46,7 +46,7 @@ function normalizeWorldState(value, timeZone) {
 function optionalTrack(value) {
   if (value === null || value === undefined) return null
   object(value, 'currentTrack')
-  return { title: text(value.title, 'currentTrack.title'), artist: text(value.artist, 'currentTrack.artist'), ...(value.uri ? { uri: String(value.uri) } : {}), ...(value.isrc ? { isrc: String(value.isrc).replaceAll('-', '').toUpperCase() } : {}), ...(value.album ? { album: String(value.album) } : {}) }
+  return { title: text(value.title, 'currentTrack.title'), artist: text(value.artist, 'currentTrack.artist'), ...(value.uri ? { uri: String(value.uri) } : {}), ...(value.isrc ? { isrc: String(value.isrc).replaceAll('-', '').toUpperCase() } : {}), ...(value.album ? { album: String(value.album) } : {}), ...(typeof value.releaseDate === 'string' ? { releaseDate: value.releaseDate.slice(0,10) } : {}) }
 }
 function conversationItem(value) {
   object(value, 'conversation item')
@@ -64,7 +64,10 @@ function memoryItem(value, index) { object(value, `fakeMemory[${index}]`); retur
 function normalizeMusicAction(value) {
   if (!value || !['music_request','playback_control'].includes(value.type) || !['SUCCESS','NO_MATCH','EXECUTION_FAILED','TIMEOUT','CANCELLED'].includes(value.outcome)) return null
   let task
+  let musicQuery
   try { task = normalizeMusicTask(value.task) } catch { task = null }
+  try { musicQuery = normalizeMusicQuery(value.musicQuery) } catch { musicQuery = null }
+  const queryResult = normalizeQueryResult(value.queryResult)
   return {
     actionId: String(value.actionId ?? '').slice(0,100), type: value.type,
     policyStatus: value.policyStatus === 'AUTHORIZED' ? value.policyStatus : undefined,
@@ -72,6 +75,8 @@ function normalizeMusicAction(value) {
     intent: ['SEARCH','RECOMMEND'].includes(value.intent) ? value.intent : undefined,
     query: typeof value.query === 'string' ? value.query.slice(0,500) : undefined,
     ...(task ? { task } : {}),
+    ...(musicQuery ? { musicQuery } : {}),
+    ...(queryResult ? { queryResult } : {}),
     command: ['PAUSE','RESUME','NEXT','PREVIOUS'].includes(value.command) ? value.command : undefined,
     outcome: value.outcome,
     errorCode: typeof value.errorCode === 'string' ? value.errorCode.slice(0,100) : undefined,

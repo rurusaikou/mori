@@ -183,7 +183,7 @@ async function storeActionResult(request, response, memory) {
       exchangeId: pending.exchangeId,
     } : null
     if (routeLogRun) {
-      capabilityStage(routeLogRun, 'agent_action_result_received', { exchangeId: input.exchangeId, actionId: input.actionId, lifecycle: input.lifecycle, outcome: input.outcome, status: input.status, selectedTrack: input.selectedTrack, recommendationEvidence: input.recommendationEvidence ?? null, currentTrack: observedTrack, observedPlayback: input.observedPlayback, errorCode: input.errorCode ?? null, failedStage: input.failedStage ?? null, diagnostics: input.diagnostics ?? null })
+      capabilityStage(routeLogRun, 'agent_action_result_received', { exchangeId: input.exchangeId, actionId: input.actionId, lifecycle: input.lifecycle, outcome: input.outcome, status: input.status, selectedTrack: input.selectedTrack, recommendationEvidence: input.recommendationEvidence ?? null, queryResult: input.queryResult ?? null, currentTrack: observedTrack, observedPlayback: input.observedPlayback, errorCode: input.errorCode ?? null, failedStage: input.failedStage ?? null, diagnostics: input.diagnostics ?? null })
       capabilityStage(routeLogRun, 'agent_user_visible_response', { exchangeId: input.exchangeId, actionId: input.actionId, lifecycle: input.lifecycle, outcome: input.outcome, response: input.finalResponse.trim(), currentTrack: observedTrack })
     }
     if (memory.memoryRepository?.available && memory.memoryUserId) {
@@ -234,6 +234,6 @@ function conversationRecord(input, userId, exchangeId, role, status, createdAt) 
 function dispatchedAction(action) {
   const common = { ...action, contractVersion: 2, actionId: action.actionId ?? randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }
   if (action.type === 'playback_control') return { ...common, actionType: 'PLAYBACK_CONTROL', parameters: { command: action.command } }
-  if (action.intent === 'SEARCH') return { ...common, actionType: 'MUSIC_SEARCH', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.target ? { target: action.target } : {}), ...(action.task ? { task: action.task } : {}) } }
-  return { ...common, actionType: 'MUSIC_RECOMMEND', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.conditions ? { conditions: action.conditions } : {}), ...(action.task ? { task: action.task } : {}), ...(action.preferredUris ? { preferredUris: action.preferredUris } : {}) } }
+  if (action.intent === 'SEARCH') return { ...common, actionType: 'MUSIC_SEARCH', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.target ? { target: action.target } : {}), ...(action.task ? { task: action.task } : {}), ...(action.musicQuery ? { musicQuery: action.musicQuery } : {}) } }
+  return { ...common, actionType: 'MUSIC_RECOMMEND', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.conditions ? { conditions: action.conditions } : {}), ...(action.task ? { task: action.task } : {}), ...(action.musicQuery ? { musicQuery: action.musicQuery } : {}), ...(action.preferredUris ? { preferredUris: action.preferredUris } : {}) } }
 }

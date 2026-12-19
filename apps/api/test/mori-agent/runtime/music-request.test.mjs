@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeConditions, normalizeMusicTask, normalizeTarget, recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
+import { normalizeConditions, normalizeMusicQuery, normalizeMusicTask, normalizeTarget, recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
 import { validateMusicActionPolicy } from '../../../src/mori-agent/runtime/action-policy.mjs'
 import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
 import { createAgentState } from '../../../src/mori-agent/perception/state.mjs'
@@ -13,6 +13,20 @@ test('validates structured targets and feature ranges without semantic matching 
   const state = {userMessage:'想听这个歌手',currentTrack:track}
   const result=validateMusicActionPolicy({name:'search_music',arguments:{query:'徐佳莹',target:{artist:'徐佳莹'},authorizationQuote:'想听这个歌手',excludeCurrentTrack:false}},state)
   assert.equal(result.parameters.target.artist,'徐佳莹')
+})
+test('music query accepts only finite composable fields and operators',()=>{
+  const value=normalizeMusicQuery({entity:{artist:'徐佳莹'},scope:{type:'USER_LIBRARY',playlistId:null,playlistName:null},filters:[{field:'RELEASE_DATE',operator:'BETWEEN',value:['2022-01-01','2022-12-31']},{field:'VERSION',operator:'NEQ',value:'LIVE'}],preferences:null,sort:[{field:'RELEASE_DATE',direction:'DESC'}],exclusions:{uris:['spotify:track:a']},limit:1})
+  assert.equal(value.filters.length,2)
+  assert.throws(()=>normalizeMusicQuery({...value,filters:[{field:'MOOD',operator:'EQ',value:'sad'}]}),/filter/)
+  assert.throws(()=>normalizeMusicQuery({...value,scope:{type:'PLAYLIST',playlistId:null,playlistName:null}}),/playlist scope/)
+})
+test('structured task result survives state normalization and enters the next-turn context',()=>{
+  const musicQuery=normalizeMusicQuery({entity:{artist:'歌手甲'},scope:{type:'USER_LIBRARY',playlistId:null,playlistName:null},filters:[],preferences:null,sort:[{field:'RELEVANCE',direction:'DESC'}],exclusions:{uris:[]},limit:1})
+  const lastResult={satisfaction:'SATISFIED',coverage:{sourcesSearched:['USER_LIBRARY'],completeness:'COMPLETE'},evidence:{matchedConditions:['artist=歌手甲'],unmetConditions:[],unverifiedConditions:[]},resultCount:1}
+  const state=createAgentState({userMessage:'为什么选这首',currentTrack:track,conversationState:{activeMusicRequest:{taskId:'task-1',intent:'RECOMMEND',queryText:'歌手甲的歌',query:musicQuery,selectedUris:['a'],rejectedUris:[],lastResult,status:'SATISFIED',updatedAt:1}}})
+  assert.equal(state.conversationState.activeMusicRequest.lastResult.satisfaction,'SATISFIED')
+  assert.match(buildMoriContext({persona:'Mori',state,relevantMemory:{matches:[]}}).system,/目录验收=SATISFIED/)
+  assert.match(buildMoriContext({persona:'Mori',state,relevantMemory:{matches:[]}}).system,/artist=歌手甲/)
 })
 test('music task preserves named playlist scope and latest-release ordering as executable constraints',()=>{
   const task=normalizeMusicTask({source:{type:'PLAYLIST',playlistId:null,playlistName:'夜晚'},selection:{strategy:'LATEST_RELEASE',limit:1}})

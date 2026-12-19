@@ -1,4 +1,4 @@
-import { normalizeConditions, normalizeFeedback, normalizeMusicTask, normalizeTarget } from '../shared/music-request.mjs'
+import { normalizeConditions, normalizeFeedback, normalizeMusicQuery, normalizeMusicTask, normalizeTarget } from '../shared/music-request.mjs'
 export const EMPTY_CONVERSATION_STATE = Object.freeze({
   activeTopic: null,
   entities: [],
@@ -141,11 +141,36 @@ function optionalText(value, maxLength) {
 
 // A selection scope is continuity context, never permission to execute a later action.
 function normalizeActiveMusicRequest(value) {
-  if (!value || !['SEARCH', 'RECOMMEND'].includes(value.intent) || typeof value.query !== 'string') return null
+  if (!value || !['SEARCH', 'RECOMMEND'].includes(value.intent)) return null
   try {
+    if (typeof value.taskId === 'string' && typeof value.queryText === 'string' && value.query) {
+      const query = normalizeMusicQuery(value.query)
+      if (!query || !['ACTIVE','SATISFIED','UNSATISFIED','CANCELLED'].includes(value.status) || !Number.isFinite(value.updatedAt)) return null
+      return {
+        taskId: value.taskId.slice(0,100), intent: value.intent, queryText: value.queryText.slice(0,500), query,
+        selectedUris: normalizeUris(value.selectedUris), rejectedUris: normalizeUris(value.rejectedUris),
+        lastResult: normalizeQueryResult(value.lastResult), status: value.status, updatedAt: value.updatedAt,
+      }
+    }
+    if (typeof value.query !== 'string') return null
     const target = normalizeTarget(value.target)
     const conditions = normalizeConditions(value.conditions)
     const task = normalizeMusicTask(value.task)
     return { intent: value.intent, query: value.query.slice(0, 500), ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(task ? { task } : {}) }
   } catch { return null }
+}
+
+function normalizeUris(value) { return Array.isArray(value) ? [...new Set(value.filter((uri) => typeof uri === 'string' && uri).map((uri) => uri.slice(0,240)))].slice(-100) : [] }
+
+export function normalizeQueryResult(value) {
+  if (value == null) return null
+  if (!value || !['SATISFIED','PARTIALLY_SATISFIED','UNSATISFIED','UNVERIFIABLE'].includes(value.satisfaction)
+    || !value.coverage || !Array.isArray(value.coverage.sourcesSearched) || !['COMPLETE','PARTIAL','UNKNOWN'].includes(value.coverage.completeness)
+    || !value.evidence || !Number.isInteger(value.resultCount) || value.resultCount < 0) return null
+  return {
+    satisfaction: value.satisfaction,
+    coverage: { sourcesSearched: value.coverage.sourcesSearched.filter((source) => ['USER_LIBRARY','SPOTIFY_CATALOG'].includes(source)).slice(0,4), completeness: value.coverage.completeness },
+    evidence: Object.fromEntries(['matchedConditions','unmetConditions','unverifiedConditions'].map((key) => [key, Array.isArray(value.evidence[key]) ? value.evidence[key].filter((item) => typeof item === 'string').slice(0,20).map((item) => item.slice(0,200)) : []])),
+    resultCount: Math.max(0, value.resultCount),
+  }
 }

@@ -2,8 +2,10 @@
  * 只根据 Extension 已确认的执行事实生成完成文案。这里故意不调用 LLM：
  * 客户端动作结果必须与用户看到的文案一致，不能再让模型改写播放事实。
  */
-export function completedActionResponse(action, track) {
+export function completedActionResponse(action, track, execution = /** @type {any} */ (null)) {
   if (action.type === 'music_request') {
+    if (!track && execution?.queryResult?.satisfaction === 'UNVERIFIABLE') return '找到了可能相关的歌曲，但现有目录缺少必要资料，暂时不能确认它满足你的条件，所以没有播放。'
+    if (!track && execution?.queryResult?.satisfaction === 'PARTIALLY_SATISFIED') return '当前候选只满足了部分条件，我先不擅自播放。'
     if (!track) return action.intent === 'SEARCH'
       ? '这次没有找到你想听的歌曲。'
       : '这次没有找到合适且可播放的歌曲。'

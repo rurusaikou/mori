@@ -14,6 +14,7 @@ export function actionResultSignature(input) {
     observedPlayback: input?.observedPlayback ?? null, observedBefore: input?.observedBefore ?? null,
     recommendationEvidence: input?.recommendationEvidence ?? null, errorCode: input?.errorCode ?? null,
     failedStage: input?.failedStage ?? null, diagnostics: input?.diagnostics ?? null,
+    queryResult: input?.queryResult ?? null,
     finalResponse: input?.finalResponse, settledAt: input?.settledAt,
   }))
 }
@@ -52,11 +53,16 @@ export function validateActionResult(input, pending, now = Date.now()) {
   if (input.diagnostics !== undefined) {
     const diagnostics = input.diagnostics
     if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)
-      || Object.keys(diagnostics).some((key) => !['candidateCount', 'matchedCount', 'retryable'].includes(key))
+      || Object.keys(diagnostics).some((key) => !['candidateCount', 'matchedCount', 'retryable', 'retrievalLatencyMs'].includes(key))
       || (diagnostics.candidateCount !== undefined && (!Number.isInteger(diagnostics.candidateCount) || diagnostics.candidateCount < 0))
       || (diagnostics.matchedCount !== undefined && (!Number.isInteger(diagnostics.matchedCount) || diagnostics.matchedCount < 0))
+      || (diagnostics.retrievalLatencyMs !== undefined && (!Number.isInteger(diagnostics.retrievalLatencyMs) || diagnostics.retrievalLatencyMs < 0))
       || (diagnostics.retryable !== undefined && typeof diagnostics.retryable !== 'boolean')) return 'Invalid action diagnostics'
   }
+  if (input.queryResult !== undefined && !queryResultValid(input.queryResult)) return 'Invalid music query result'
+  if (input.queryResult && pending.action.type !== 'music_request') return 'Playback control cannot return a music query result'
+  if (input.queryResult && input.outcome === 'SUCCESS' && input.queryResult.satisfaction !== 'SATISFIED') return 'Successful playback did not satisfy the music query'
+  if (input.queryResult && input.outcome === 'NO_MATCH' && input.queryResult.satisfaction === 'SATISFIED') return 'No-match result cannot satisfy the music query'
   const observed = input.observedPlayback
   if (!observationValid(observed) || (input.observedBefore !== undefined && !observationValid(input.observedBefore))) return 'Invalid playback observation'
   if (observed && input.observedBefore && observed.observedAt < input.observedBefore.observedAt) return 'Playback observations out of order'
@@ -77,6 +83,15 @@ export function validateActionResult(input, pending, now = Date.now()) {
     if (input.outcome === 'SUCCESS' && (!input.selectedTrack || !observed?.isPlaying || observed.track?.uri !== input.selectedTrack.uri)) return 'Music success requires confirmed selected track playback'
   } else return 'Unknown action type'
   return null
+}
+
+function queryResultValid(value) {
+  if (!value || typeof value !== 'object' || !['SATISFIED','PARTIALLY_SATISFIED','UNSATISFIED','UNVERIFIABLE'].includes(value.satisfaction)
+    || !value.coverage || !Array.isArray(value.coverage.sourcesSearched) || value.coverage.sourcesSearched.some((source) => !['USER_LIBRARY','SPOTIFY_CATALOG'].includes(source))
+    || !['COMPLETE','PARTIAL','UNKNOWN'].includes(value.coverage.completeness) || !value.evidence
+    || !['matchedConditions','unmetConditions','unverifiedConditions'].every((key) => Array.isArray(value.evidence[key]) && value.evidence[key].every((item) => typeof item === 'string'))
+    || !Number.isInteger(value.resultCount) || value.resultCount < 0) return false
+  return true
 }
 
 function canonical(value) {

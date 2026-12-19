@@ -31,3 +31,9 @@ test('execution failures explain the failed stage without replacing it with a ge
   assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED', failedStage: 'CATALOG_SEARCH' }), /查询 Spotify/)
   assert.match(failedActionResponse({ type: 'music_request', intent: 'SEARCH' }, { outcome: 'EXECUTION_FAILED', failedStage: 'PLAYBACK_REQUEST', selectedTrack: track }), /播放请求没有成功/)
 })
+
+test('partially satisfied or unverifiable catalog results never claim playback', () => {
+  const action = { type: 'music_request', intent: 'SEARCH' }
+  assert.match(completedActionResponse(action, null, { queryResult: { satisfaction: 'PARTIALLY_SATISFIED' } }), /部分条件/)
+  assert.match(completedActionResponse(action, null, { queryResult: { satisfaction: 'UNVERIFIABLE' } }), /不能确认/)
+})

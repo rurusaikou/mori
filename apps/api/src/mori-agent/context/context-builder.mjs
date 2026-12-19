@@ -40,6 +40,7 @@ function buildRuntimeContext(state, knowledgeAvailability) {
   lines.push('播放动作归属：未确认；当前歌曲与历史选择匹配不能证明谁实际启动了播放。')
   const scope = state.conversationState?.activeMusicRequest
   if (scope) lines.push(`上次选歌范围（仅供用户要求继续选歌时继承，不是授权）：${clip(JSON.stringify(scope), 360)}`)
+  if (scope?.taskId && scope.lastResult) lines.push(`当前音乐任务：${scope.taskId}；状态=${scope.status}；目录验收=${scope.lastResult.satisfaction}；覆盖=${scope.lastResult.coverage.completeness}；已检查来源=${scope.lastResult.coverage.sourcesSearched.join(',') || '无'}；满足=${clip(scope.lastResult.evidence.matchedConditions.join('；'), 220) || '无'}；未满足=${clip(scope.lastResult.evidence.unmetConditions.join('；'), 180) || '无'}；无法核实=${clip(scope.lastResult.evidence.unverifiedConditions.join('；'), 180) || '无'}。该目录证据可用于解释本次选择，但不得扩展成未检索的音乐知识。`)
   if (state.conversationFocus) lines.push(`最近讨论的歌曲：${describeTrack(state.conversationFocus)}`)
   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
   const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction ?? state.conversationState?.lastMusicSelection
@@ -52,6 +53,7 @@ function buildRuntimeContext(state, knowledgeAvailability) {
   if (lastAction) {
     lines.push(`最近音乐动作：Action ${lastAction.actionId}；策略=${lastAction.policyStatus ?? 'unknown'}；生命周期=${lastAction.lifecycle ?? 'unknown'}；业务结果=${lastAction.outcome}；动作=${lastAction.intent ?? lastAction.command ?? lastAction.type}；选中=${describeTrack(lastAction.selectedTrack)}${lastAction.errorCode ? `；错误码=${lastAction.errorCode}` : ''}`)
     if (lastAction.query !== undefined) lines.push(`该动作搜索/选歌条件：${clip(lastAction.query, 160)}`)
+    if (lastAction.queryResult) lines.push(`该动作目录验收：${lastAction.queryResult.satisfaction}；覆盖=${lastAction.queryResult.coverage.completeness}；结果数=${lastAction.queryResult.resultCount}；满足=${clip(lastAction.queryResult.evidence.matchedConditions.join('；'), 220) || '无'}；未满足=${clip(lastAction.queryResult.evidence.unmetConditions.join('；'), 180) || '无'}；无法核实=${clip(lastAction.queryResult.evidence.unverifiedConditions.join('；'), 180) || '无'}`)
     if (lastAction.userVisibleReason) lines.push(`该动作用户看到的结果：${clip(lastAction.userVisibleReason, 300)}`)
     if (lastAction.selectedTrack?.uri && lastAction.selectedTrack.uri === state.playbackState.currentTrack?.uri) {
       lines.push(`最新观察与该动作选中歌曲相同；当前状态=${state.playbackState.status}。${lastAction.outcome === 'TIMEOUT' ? '此前仅未及时确认，不证明当前播放失败，也不证明由谁启动。' : ''}`)

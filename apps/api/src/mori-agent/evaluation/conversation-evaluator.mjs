@@ -34,9 +34,13 @@ function evaluateAction(expected, actual, issues) {
   if (!actual) { issues.push(`missing expected action: ${expected.type}`); return }
   for (const key of ['type', 'intent', 'command']) if (expected[key] !== undefined && actual[key] !== expected[key]) issues.push(`action ${key}: expected ${expected[key]}, got ${actual[key] ?? 'null'}`)
   for (const phrase of expected.queryIncludes ?? []) if (!String(actual.query ?? '').includes(phrase)) issues.push(`action query is missing: ${phrase}`)
-  if (expected.targetArtist && (actual.conditions?.target?.artist ?? actual.target?.artist) !== expected.targetArtist) issues.push(`action artist scope is missing: ${expected.targetArtist}`)
+  if (expected.targetArtist && (actual.musicQuery?.entity?.artist ?? actual.conditions?.target?.artist ?? actual.target?.artist) !== expected.targetArtist) issues.push(`action artist scope is missing: ${expected.targetArtist}`)
   if (expected.excludeCurrentUri && !(actual.excludeUris ?? []).includes(expected.excludeCurrentUri)) issues.push(`action exclusion is missing: ${expected.excludeCurrentUri}`)
   if (expected.taskSourceType && actual.task?.source?.type !== expected.taskSourceType) issues.push(`action task source: expected ${expected.taskSourceType}, got ${actual.task?.source?.type ?? 'null'}`)
   if (expected.playlistName && actual.task?.source?.playlistName !== expected.playlistName) issues.push(`action playlist is missing: ${expected.playlistName}`)
   if (expected.selectionStrategy && actual.task?.selection?.strategy !== expected.selectionStrategy) issues.push(`action selection: expected ${expected.selectionStrategy}, got ${actual.task?.selection?.strategy ?? 'null'}`)
+  if (expected.queryScopeType && actual.musicQuery?.scope?.type !== expected.queryScopeType) issues.push(`query scope: expected ${expected.queryScopeType}, got ${actual.musicQuery?.scope?.type ?? 'null'}`)
+  if (expected.queryPlaylistName && actual.musicQuery?.scope?.playlistName !== expected.queryPlaylistName) issues.push(`query playlist is missing: ${expected.queryPlaylistName}`)
+  if (expected.querySort && !(actual.musicQuery?.sort ?? []).some((sort) => sort.field === expected.querySort.field && sort.direction === expected.querySort.direction)) issues.push(`query sort is missing: ${expected.querySort.field} ${expected.querySort.direction}`)
+  for (const filter of expected.queryFilters ?? []) if (!(actual.musicQuery?.filters ?? []).some((actualFilter) => actualFilter.field === filter.field && actualFilter.operator === filter.operator && JSON.stringify(actualFilter.value) === JSON.stringify(filter.value))) issues.push(`query filter is missing: ${filter.field} ${filter.operator}`)
 }

@@ -9,6 +9,21 @@ export const taskSchema = nullable(schema({
   source: schema({ type: { type: 'string', enum: ['ALL_ACCESSIBLE', 'PLAYLIST'] }, playlistId: nullable({ type: 'string' }), playlistName: nullable({ type: 'string' }) }),
   selection: schema({ strategy: { type: 'string', enum: ['CATALOG_ORDER', 'LATEST_RELEASE'] }, limit: { type: 'integer', enum: [1] } }),
 }))
+const filterSchema = {
+  anyOf: [
+    schema({ field: { type: 'string', enum: ['RELEASE_DATE'] }, operator: { type: 'string', enum: ['BETWEEN'] }, value: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 } }),
+    schema({ field: { type: 'string', enum: ['VERSION'] }, operator: { type: 'string', enum: ['EQ', 'NEQ'] }, value: { type: 'string', enum: ['LIVE', 'STUDIO', 'REMASTER'] } }),
+  ],
+}
+export const musicQuerySchema = nullable(schema({
+  entity: targetSchema,
+  scope: schema({ type: { type: 'string', enum: ['ALL_ACCESSIBLE', 'USER_LIBRARY', 'PLAYLIST'] }, playlistId: nullable({ type: 'string' }), playlistName: nullable({ type: 'string' }) }),
+  filters: { type: 'array', items: filterSchema, maxItems: 8 },
+  preferences: nullable(schema(Object.fromEntries(FEATURE_KEYS.map((key) => [key, nullable({ type: 'number' })])))),
+  sort: { type: 'array', items: schema({ field: { type: 'string', enum: ['RELEVANCE', 'RELEASE_DATE', 'PREFERENCE_SCORE'] }, direction: { type: 'string', enum: ['ASC', 'DESC'] } }), maxItems: 3 },
+  exclusions: schema({ uris: { type: 'array', items: { type: 'string' }, maxItems: 100 } }),
+  limit: { type: 'integer', minimum: 1, maximum: 50 },
+}))
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v)
 export function normalizeTarget(value) {
   if (value == null) return null
@@ -50,6 +65,56 @@ export function normalizeMusicTask(value) {
   if (!object(selection) || Object.keys(selection).some((key) => !['strategy', 'limit'].includes(key))
     || !['CATALOG_ORDER', 'LATEST_RELEASE'].includes(selection.strategy) || selection.limit !== 1) throw new Error('Invalid music selection')
   return { source: { type: source.type, playlistId, playlistName }, selection: { strategy: selection.strategy, limit: 1 } }
+}
+export function normalizeMusicQuery(value) {
+  if (value == null) return null
+  if (!object(value) || Object.keys(value).some((key) => !['entity','scope','filters','preferences','sort','exclusions','limit'].includes(key))) throw new Error('Invalid music query')
+  const entity = normalizeTarget(value.entity)
+  const scope = value.scope
+  if (!object(scope) || !['ALL_ACCESSIBLE','USER_LIBRARY','PLAYLIST'].includes(scope.type)) throw new Error('Invalid music query scope')
+  const shortText = (input) => input == null ? null : typeof input === 'string' && input.trim() && input.length <= 200 ? input.trim() : undefined
+  const playlistId = shortText(scope.playlistId)
+  const playlistName = shortText(scope.playlistName)
+  if (playlistId === undefined || playlistName === undefined || (scope.type === 'PLAYLIST' && !playlistId && !playlistName)
+    || (scope.type !== 'PLAYLIST' && (playlistId || playlistName))) throw new Error('Invalid music query playlist scope')
+  if (!Array.isArray(value.filters) || value.filters.length > 8) throw new Error('Invalid music query filters')
+  const filters = value.filters.map((filter) => normalizeQueryFilter(filter))
+  let preferences = null
+  if (value.preferences != null) preferences = normalizeConditions({ target: null, features: value.preferences }).features
+  if (!Array.isArray(value.sort) || value.sort.length > 3) throw new Error('Invalid music query sort')
+  const sort = value.sort.map((item) => {
+    if (!object(item) || Object.keys(item).some((key) => !['field','direction'].includes(key))
+      || !['RELEVANCE','RELEASE_DATE','PREFERENCE_SCORE'].includes(item.field) || !['ASC','DESC'].includes(item.direction)) throw new Error('Invalid music query sort')
+    return { field: item.field, direction: item.direction }
+  })
+  if (!object(value.exclusions) || Object.keys(value.exclusions).some((key) => key !== 'uris') || !Array.isArray(value.exclusions.uris)) throw new Error('Invalid music query exclusions')
+  const uris = [...new Set(value.exclusions.uris.filter((uri) => typeof uri === 'string' && uri).map((uri) => uri.slice(0, 240)))].slice(0, 100)
+  if (!Number.isInteger(value.limit) || value.limit < 1 || value.limit > 50) throw new Error('Invalid music query limit')
+  return { entity, scope: { type: scope.type, playlistId, playlistName }, filters, preferences, sort, exclusions: { uris }, limit: value.limit }
+}
+
+function normalizeQueryFilter(filter) {
+  if (!object(filter) || Object.keys(filter).some((key) => !['field','operator','value'].includes(key))) throw new Error('Invalid music query filter')
+  if (filter.field === 'RELEASE_DATE' && filter.operator === 'BETWEEN' && Array.isArray(filter.value) && filter.value.length === 2
+    && filter.value.every((date) => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(date)) && filter.value[0] <= filter.value[1]) return { field: filter.field, operator: filter.operator, value: filter.value }
+  if (filter.field === 'VERSION' && ['EQ','NEQ'].includes(filter.operator) && ['LIVE','STUDIO','REMASTER'].includes(filter.value)) return { field: filter.field, operator: filter.operator, value: filter.value }
+  throw new Error('Invalid music query filter')
+}
+
+export function musicQueryFromLegacy({ target = null, conditions = null, task = null, excludeUris = [], limit = 1 } = {}) {
+  const normalizedTask = normalizeMusicTask(task)
+  const entity = normalizeTarget(target ?? conditions?.target)
+  const features = normalizeConditions(conditions)?.features ?? null
+  const latest = normalizedTask?.selection.strategy === 'LATEST_RELEASE'
+  return normalizeMusicQuery({
+    entity,
+    scope: normalizedTask?.source.type === 'PLAYLIST'
+      ? { type: 'PLAYLIST', playlistId: normalizedTask.source.playlistId, playlistName: normalizedTask.source.playlistName }
+      : { type: 'ALL_ACCESSIBLE', playlistId: null, playlistName: null },
+    filters: [], preferences: features,
+    sort: [{ field: latest ? 'RELEASE_DATE' : features ? 'PREFERENCE_SCORE' : 'RELEVANCE', direction: 'DESC' }],
+    exclusions: { uris: excludeUris }, limit,
+  })
 }
 export function normalizeFeedback(items) {
   if (!Array.isArray(items)) return []

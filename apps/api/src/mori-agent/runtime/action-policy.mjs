@@ -1,4 +1,4 @@
-import { normalizeTarget, normalizeConditions, normalizeMusicTask, recommendationSignals } from '../shared/music-request.mjs'
+import { musicQueryFromLegacy, normalizeTarget, normalizeConditions, normalizeMusicQuery, normalizeMusicTask, recommendationSignals } from '../shared/music-request.mjs'
 /**
  * Unified 的动作策略只校验执行边界。Tool Call 的语义正确性由 Unified Agent 和
  * 真实模型评测负责；当前原文由服务端绑定；兼容旧调用的显式引句仍校验，不等于独立的语义授权证明。
@@ -39,7 +39,7 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   if (!args || typeof args !== 'object' || Array.isArray(args)) return reject('动作参数必须是 JSON 对象')
   const allowedKeys = call.name === 'playback_control'
     ? ['command', 'authorizationQuote']
-    : ['query', 'authorizationQuote', 'excludeCurrentTrack', 'task', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions', 'continueSelection'] : ['target'])]
+    : ['query', 'authorizationQuote', 'excludeCurrentTrack', 'task', 'musicQuery', ...(call.name === 'recommend_music' ? ['authorizationSource', 'conditions', 'continueSelection'] : ['target'])]
   if (Object.keys(args).some((key) => !allowedKeys.includes(key))) return reject('动作参数包含未声明字段')
   const quote = args.authorizationQuote === undefined ? state.userMessage?.trim() : typeof args.authorizationQuote === 'string' ? args.authorizationQuote.trim() : ''
   if (!quote || typeof state.userMessage !== 'string' || !state.userMessage.includes(quote)) {
@@ -75,14 +75,21 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   if (call.name === 'playback_control') {
     return { status: 'AUTHORIZED', source, evidence: quote, parameters: { command: args.command } }
   }
-  let target, conditions, task
+  let target, conditions, task, musicQuery
+  const signals = call.name === 'recommend_music' ? recommendationSignals(state) : { excluded: [], preferred: [] }
   try {
     task = normalizeMusicTask(args.task)
     target = call.name === 'search_music' ? normalizeTarget(args.target) : null
     conditions = call.name === 'recommend_music' ? normalizeConditions(source === 'ACCEPTED_PROPOSAL' ? state.conversationState.pendingProposal.conditions : args.conditions) : null
     if (call.name === 'recommend_music' && args.continueSelection) {
       const previous = state.conversationState?.activeMusicRequest
-      if (previous && (previous.target || previous.conditions || previous.intent === 'RECOMMEND')) {
+      if (previous?.taskId && previous.query) {
+        const previousQuery = normalizeMusicQuery(previous.query)
+        const inheritedEntity = normalizeTarget({ artist: previousQuery?.entity?.artist, album: previousQuery?.entity?.album })
+        musicQuery = previousQuery ? { ...previousQuery, entity: inheritedEntity } : null
+        conditions = normalizeConditions({ target: inheritedEntity, features: previousQuery?.preferences })
+        query = [inheritedEntity?.artist, inheritedEntity?.album].filter(Boolean).join(' ') || previous.queryText
+      } else if (previous && (previous.target || previous.conditions || previous.intent === 'RECOMMEND')) {
         const previousTarget = previous.conditions?.target ?? previous.target
         // A single recording/title is not a reusable selection range. Keep broader catalog and
         // measured-feature constraints only. This never reuses a historical authorization.
@@ -91,12 +98,15 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
         query = inheritedTarget ? [inheritedTarget.artist, inheritedTarget.album].filter(Boolean).join(' ') : previous.intent === 'RECOMMEND' && !previousTarget?.title ? previous.query : ''
       }
     }
+    const exclusions = [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && (playback?.currentTrack?.uri ?? state.currentTrack?.uri) ? [playback?.currentTrack?.uri ?? state.currentTrack?.uri] : []), ...signals.excluded])]
+    const requestedMusicQuery = normalizeMusicQuery(args.musicQuery)
+    musicQuery = args.continueSelection && musicQuery ? musicQuery : requestedMusicQuery ?? musicQuery ?? musicQueryFromLegacy({ target, conditions, task, excludeUris: exclusions, limit: 1 })
+    // Runtime-owned feedback and current-track exclusions cannot be removed by model arguments.
+    musicQuery = { ...musicQuery, exclusions: { uris: [...new Set([...musicQuery.exclusions.uris, ...exclusions])] } }
   } catch (error) { return reject(error.message) }
-  const signals = call.name === 'recommend_music' ? recommendationSignals(state) : { excluded: [], preferred: [] }
-  const uri = playback?.currentTrack?.uri ?? state.currentTrack?.uri
   return {
     status: 'AUTHORIZED', source, evidence: quote,
-    parameters: { query, excludeUris: [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && uri ? [uri] : []), ...signals.excluded])], ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(task ? { task } : {}), ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
+    parameters: { query, excludeUris: musicQuery.exclusions.uris, ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(task ? { task } : {}), musicQuery, ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
   }
 }
 

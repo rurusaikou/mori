@@ -22,13 +22,13 @@ test('evaluation set covers every Mori main-chain module and historical bad-case
   assert.deepEqual(new Set(UNIFIED_CONVERSATION_CASES.filter((item) => item.category === 'decision_stability').map((item) => item.expectedDecisionType)), new Set(['CHAT', 'SEARCH', 'RECOMMEND', 'PLAYBACK_CONTROL', 'PROPOSAL']))
 })
 
-test('rubric detects dropped playlist and latest-release task constraints', () => {
+test('rubric detects dropped playlist and latest-release query constraints', () => {
   const testCase = UNIFIED_CONVERSATION_CASES.find((item) => item.id === 'playlist-latest-artist-task')
   const base = { success: true, finalResponse: '我来选一首。', meta: { runId: 'run-task' }, action: { type: 'music_request', intent: 'RECOMMEND', query: '徐佳莹', excludeUris: [], conditions: { target: { artist: '徐佳莹' } } } }
   const missing = evaluateConversationCase(testCase, base)
   assert.equal(missing.passed, false)
-  assert.ok(missing.issues.some((issue) => issue.includes('action task source')))
-  const complete = evaluateConversationCase(testCase, { ...base, action: { ...base.action, task: { source: { type: 'PLAYLIST', playlistId: null, playlistName: '夜晚' }, selection: { strategy: 'LATEST_RELEASE', limit: 1 } } } })
+  assert.ok(missing.issues.some((issue) => issue.includes('query scope')))
+  const complete = evaluateConversationCase(testCase, { ...base, action: { ...base.action, musicQuery: { entity: { artist: '徐佳莹', title: null, album: null, version: null }, scope: { type: 'PLAYLIST', playlistId: null, playlistName: '夜晚' }, filters: [], preferences: null, sort: [{ field: 'RELEASE_DATE', direction: 'DESC' }], exclusions: { uris: [] }, limit: 1 } } })
   assert.equal(complete.passed, true)
 })
 

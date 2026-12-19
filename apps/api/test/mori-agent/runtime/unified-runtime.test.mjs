@@ -797,7 +797,10 @@ test('unified runtime authorizes search and returns the existing Extension music
   })
   const result = await runtime.execute({ ...base, userMessage: '我想听言不由衷' })
 
-  assertAction(result.action, { type: 'music_request', intent: 'SEARCH', query: '言不由衷', excludeUris: [] })
+  assertAction(result.action, { type: 'music_request', intent: 'SEARCH', query: '言不由衷', excludeUris: [], musicQuery: {
+    entity: null, scope: { type: 'ALL_ACCESSIBLE', playlistId: null, playlistName: null }, filters: [], preferences: null,
+    sort: [{ field: 'RELEVANCE', direction: 'DESC' }], exclusions: { uris: [] }, limit: 1,
+  } })
   assert.equal(result.finalResponse, '我先把这个选歌请求交给播放器，等实际找到后再告诉你具体是哪一首。')
 })
 

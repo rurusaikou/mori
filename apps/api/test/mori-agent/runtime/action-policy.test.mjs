@@ -25,13 +25,19 @@ test('policy rejects unavailable authorization and missing playback target; reco
   assert.equal(validateMusicActionPolicy(control('PAUSE'), { ...state, playbackState: { ...state.playbackState, availability: 'needs-device' } }).status, 'AUTHORIZED')
 })
 test('recommendation preserves exclusions from the actual state and not arbitrary model URIs', () => {
-  assert.deepEqual(validateMusicActionPolicy(recommendation(), state).parameters, { query: '', excludeUris: ['spotify:track:a'] })
+  const parameters = validateMusicActionPolicy(recommendation(), state).parameters
+  assert.equal(parameters.query, '')
+  assert.deepEqual(parameters.excludeUris, ['spotify:track:a'])
+  assert.deepEqual(parameters.musicQuery.exclusions.uris, ['spotify:track:a'])
   assert.equal(validateMusicActionPolicy(recommendation({ excludeUris: ['spotify:track:invented'] }), state).status, 'REJECTED')
 })
 test('open recommendation can start playback without a current track while NEXT cannot', () => {
   const idle = { ...state, userMessage: '随便放一首', currentTrack: null, playbackState: { status: 'none', availability: 'ready', currentTrack: null } }
   const recommend = recommendation({ authorizationQuote: idle.userMessage, excludeCurrentTrack: false })
-  assert.deepEqual(validateMusicActionPolicy(recommend, idle).parameters, { query: '', excludeUris: [] })
+  const parameters = validateMusicActionPolicy(recommend, idle).parameters
+  assert.equal(parameters.query, '')
+  assert.deepEqual(parameters.excludeUris, [])
+  assert.deepEqual(parameters.musicQuery.exclusions.uris, [])
   assert.equal(validateMusicActionPolicy(control('NEXT', idle.userMessage), idle).code, 'NO_CURRENT_TRACK')
 })
 test('accepted proposal must still exist and preserves its original query', () => {
@@ -69,4 +75,21 @@ test('new selection replaces the previous artist range rather than inheriting it
   const call = { name: 'recommend_music', arguments: { query: '歌手乙', excludeCurrentTrack: true, continueSelection: false, conditions: { target: { artist: '歌手乙' } } } }
   const result = validateMusicActionPolicy(call, { ...state, conversationState: { activeMusicRequest: { intent: 'SEARCH', query: '歌手甲', target: { artist: '歌手甲' } } } })
   assert.equal(result.parameters.conditions.target.artist, '歌手乙')
+})
+
+test('follow-up selection inherits the structured task but drops the previous recording title', () => {
+  const previousQuery = {
+    entity: { artist: '歌手甲', title: '歌曲甲', album: null, version: null },
+    scope: { type: 'USER_LIBRARY', playlistId: null, playlistName: null }, filters: [], preferences: null,
+    sort: [{ field: 'RELEVANCE', direction: 'DESC' }], exclusions: { uris: ['spotify:track:old'] }, limit: 1,
+  }
+  const input = { ...state, userMessage: '再来一首', conversationState: { activeMusicRequest: {
+    taskId: 'task-1', intent: 'RECOMMEND', queryText: '歌手甲的歌', query: previousQuery,
+    selectedUris: ['spotify:track:old'], rejectedUris: [], lastResult: null, status: 'SATISFIED', updatedAt: 1,
+  } } }
+  const result = validateMusicActionPolicy(recommendation({ continueSelection: true, authorizationQuote: '再来一首' }), input)
+  assert.equal(result.status, 'AUTHORIZED')
+  assert.equal(result.parameters.musicQuery.entity.artist, '歌手甲')
+  assert.equal(result.parameters.musicQuery.entity.title, null)
+  assert.deepEqual(result.parameters.musicQuery.exclusions.uris.sort(), ['spotify:track:a', 'spotify:track:old'])
 })

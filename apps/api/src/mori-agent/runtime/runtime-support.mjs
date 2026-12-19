@@ -155,6 +155,7 @@ export function clientAction(toolResult, toolName) {
     ...(toolResult.target ? { target: toolResult.target } : {}),
     ...(toolResult.conditions ? { conditions: toolResult.conditions } : {}),
     ...(toolResult.task ? { task: toolResult.task } : {}),
+    ...(toolResult.musicQuery ? { musicQuery: toolResult.musicQuery } : {}),
     ...(toolResult.preferredUris?.length ? { preferredUris: toolResult.preferredUris } : {}),
   }
 }

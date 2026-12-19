@@ -31,6 +31,13 @@ test('failure and timeout do not claim playback without a new observation', () =
   assert.ok(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', diagnostics: { candidateCount: -1 } }))
   assert.ok(validate({ ...noMatch, outcome: 'EXECUTION_FAILED', diagnostics: { secret: true } }))
 })
+test('query satisfaction is independent from lifecycle and gates playback success', () => {
+  const queryResult = { satisfaction: 'SATISFIED', coverage: { sourcesSearched: ['USER_LIBRARY'], completeness: 'COMPLETE' }, evidence: { matchedConditions: ['artist=Singer'], unmetConditions: [], unverifiedConditions: [] }, resultCount: 1 }
+  const success = { ...noMatch, outcome: 'SUCCESS', status: 'COMPLETED', selectedTrack: b, observedPlayback: { ...observed, track: b }, queryResult }
+  assert.equal(validate(success), null)
+  assert.ok(validate({ ...success, queryResult: { ...queryResult, satisfaction: 'PARTIALLY_SATISFIED' } }))
+  assert.ok(validate({ ...noMatch, queryResult }))
+})
 test('control success validates observed state and track change', () => {
   const control = (command) => ({ ...pending, action: { actionId: 'action', type: 'playback_control', command } })
   const result = { ...noMatch, outcome: 'SUCCESS', status: 'COMPLETED' }
