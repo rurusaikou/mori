@@ -75,6 +75,8 @@ State validation + Context Preparation
 
 从 v1.5 起，Unified 遵循 Action First、Context First、Retrieval Only When Necessary。`playbackState.currentTrack/previousTrack/status` 是播放器事实，不需要 `get_track_insight` 复核。若模型仍误选知识 Tool，Runtime 不再进行第二次语义判断，但会在确定性收尾中保留并优先表达播放事实；知识源不可用不能使这些事实失效。`unavailable/not_found/ambiguous` 等无证据结果直接生成范围化回复，不再为确定性失败额外调用收尾模型。
 
+从 v1.6 起，Mori 只维护一份 `persona/mori-persona.md`：核心身份定义一次，相处方式、音乐审美、交流、幽默和事实边界是同一人格的不同维度。Tool 选择、参数、授权与执行状态仍只属于 Runtime Prompt 和确定性 Policy。
+
 音乐事实纠错不会自动冻结用户同一轮明确提出的搜索、推荐或播放动作；这些动作仍走原 Action Policy。显式实体且 `refresh=true` 的 `get_track_insight` 可重新核实旧说法。刷新结果必须经过范围化约束后回复，不能把单一来源的 `not_found` 扩大成“作品绝对不存在”。
 
 Mori 主动建议音乐时必须使用无副作用的 `propose_music`，并写入 `conversationState.pendingProposal`。该提议只对紧邻的下一条用户回复有效：接受后转为动作，拒绝、转移话题、读取其他信息或 Tool 校验失败后均清除。`propose_music.response` 必须是等待确认的问句，不得声称已经播放。

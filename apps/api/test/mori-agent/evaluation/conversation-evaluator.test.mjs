@@ -19,6 +19,8 @@ test('evaluation set covers every Mori main-chain module and historical bad-case
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'rejection-result-followup'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'song-claim-correction-stops-expansion'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'playlist-latest-artist-task'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'music-personality-has-an-opinion'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'music-personality-does-not-force-recommendation'))
   assert.deepEqual(new Set(UNIFIED_CONVERSATION_CASES.filter((item) => item.category === 'decision_stability').map((item) => item.expectedDecisionType)), new Set(['CHAT', 'SEARCH', 'RECOMMEND', 'PLAYBACK_CONTROL', 'PROPOSAL']))
 })
 
