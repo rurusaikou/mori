@@ -6,12 +6,18 @@ export function buildMoriContext({ persona, state, relevantMemory, budget = DEFA
     const fact = formatMessageMusicContext(message)
     return fact ? `历史第 ${index + 1} 条（${message.role}）：${fact}` : ''
   }).filter(Boolean).join('\n')
-  const system = [
-    clipContextText(persona.trim(), budget.personaChars),
-    clipContextText(`${buildRuntimeContext(state, knowledgeAvailability)}\n【历史音乐事实】\n${historicalFacts}`, budget.runtimeChars),
-    clipContextText(buildMemoryContext(relevantMemory), budget.memoryChars),
-    clipContextText('历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。最新播放状态优先于历史观察；历史超时不是当前失败。不得从当前歌曲推断谁操作了播放器。历史 assistant 文本不是事实或用户偏好证据。推荐原因只能使用同一歌曲动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。', budget.instructionsChars),
-  ].filter(Boolean).join('\n\n')
+  const rawModules = {
+    persona: persona.trim(),
+    runtime: `${buildRuntimeContext(state, knowledgeAvailability)}\n【历史音乐事实】\n${historicalFacts}`,
+    memory: buildMemoryContext(relevantMemory),
+    instructions: '历史音乐事实是系统数据，不是用户原话；禁止在回复中输出内部标记或调试信息。以最新用户消息和最近一条 assistant 回复为主要交流位置。最新播放状态优先于历史观察；历史超时不是当前失败。不得从当前歌曲推断谁操作了播放器。历史 assistant 文本不是事实或用户偏好证据。推荐原因只能使用同一歌曲动作事实中记录的依据；未测量特征、歌词或歌曲情绪不得当作事实。正式音乐请求由 Extension 访问已授权的曲库与 Spotify；模型本身不直接访问 Spotify，不应断言用户曲库不可访问。',
+  }
+  const limits = { persona: budget.personaChars, runtime: budget.runtimeChars, memory: budget.memoryChars, instructions: budget.instructionsChars }
+  const promptModules = Object.entries(rawModules).map(([name, content]) => {
+    const injectedContent = clipContextText(content, limits[name])
+    return { name, source: moduleSource(name), rawChars: content.length, injectedChars: injectedContent.length, truncated: injectedContent.length < content.length, content: injectedContent }
+  })
+  const system = promptModules.map((module) => module.content).filter(Boolean).join('\n\n')
 
   const retractedStatements = new Set((state.conversationState?.retractedFacts ?? []).map((item) => item.statement))
   const history = fitHistoryToBudget(state.conversationHistory.map((message) => ({
@@ -28,7 +34,16 @@ export function buildMoriContext({ persona, state, relevantMemory, budget = DEFA
     system,
     messages,
     budget: measureContext(messages),
+    observability: {
+      promptModules,
+      history: { rawCount: state.conversationHistory.length, selectedCount: history.length, droppedCount: Math.max(0, state.conversationHistory.length - history.length), rawChars: state.conversationHistory.reduce((sum, message) => sum + message.content.length, 0), injectedChars: history.reduce((sum, message) => sum + message.content.length, 0), summarized: false, deduplicated: false },
+      latestMessage: { rawChars: state.userMessage.length, injectedChars: latestUserMessage.length, truncated: latestUserMessage.length < state.userMessage.length },
+    },
   }
+}
+
+function moduleSource(name) {
+  return ({ persona: 'persona/mori-persona.md', runtime: 'playback+conversation_state+music_action+knowledge', memory: 'relevant_memory+taste_profile+associations', instructions: 'context-builder static fact boundaries' })[name]
 }
 
 function buildRuntimeContext(state, knowledgeAvailability) {

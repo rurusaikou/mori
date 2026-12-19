@@ -118,6 +118,11 @@ export function modelConversationContext(context, historyLimit = 4) {
 
 export function completeRun(logRun, runId, started, model, tokenUsage, finalResponse, trace, action, context = null) {
   const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage, ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}) }
+  capabilityStage(logRun, 'agent_latency_summary', {
+    phases: logRun.timings ?? {}, totalMs: meta.latency, modelCalls: logRun.modelCalls ?? 0,
+    unaccountedMs: Math.max(0, meta.latency - Object.values(logRun.timings ?? {}).reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0)),
+    status: 'SUCCESS',
+  })
   // client action 只代表服务端规划结果。把它写进 completed 日志，使日志不会把
   // Agent Run 完成误读为 Spotify 已经完成播放副作用。
   capabilityStage(logRun, 'completed', {

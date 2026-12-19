@@ -49,6 +49,36 @@ test('unified runtime uses persona context and preserves real conversation roles
   assert.equal('authorizationQuote' in request.tools.find((tool) => tool.name === 'recommend_music').parameters.properties, false)
 })
 
+test('TRACE observability reconstructs context, prompt, model, postprocessing and latency without another model call', async () => {
+  let calls = 0
+  const runtime = createMoriAgent(async () => {
+    calls += 1
+    return { content: '我也觉得这个联想挺妙。', toolCalls: [], model: 'observe-model', tokenUsage: { total_tokens: 8 }, completion: { status: 'completed', finishReason: 'stop', incompleteDetails: null } }
+  }, { runtime: 'unified', persona: 'Mori Persona', logSource: 'test', observabilityMode: 'TRACE' })
+  const result = await runtime.execute({ ...base, userMessage: '这个前奏很有意思' }, { requestId: 'observe-request', exchangeId: 'observe-exchange' })
+  const entries = recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId)
+  const stages = new Set(entries.map((entry) => entry.stage))
+  for (const stage of ['agent_context_sources_collected','agent_context_selection_completed','agent_prompt_assembled','agent_model_request_snapshot','agent_model_raw_output','agent_response_postprocessing','agent_context_budget_summary','agent_latency_summary']) assert.ok(stages.has(stage), stage)
+  assert.equal(calls, 1)
+  assert.equal(entries.find((entry) => entry.stage === 'agent_model_request_snapshot').request.body.messages.at(-1).content, '这个前奏很有意思')
+  assert.equal(entries.find((entry) => entry.stage === 'agent_model_raw_output').raw.content, '我也觉得这个联想挺妙。')
+  assert.equal(entries.find((entry) => entry.stage === 'agent_prompt_assembled').requestId, 'observe-request')
+  assert.equal(entries.find((entry) => entry.stage === 'agent_prompt_assembled').exchangeId, 'observe-exchange')
+})
+
+test('NORMAL observability keeps operational metrics without full prompt or model snapshots', async () => {
+  const runtime = createMoriAgent(async () => ({
+    content: '先听一会儿。', toolCalls: [], model: 'observe-model', tokenUsage: { total_tokens: 6 },
+  }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test', observabilityMode: 'NORMAL' })
+  const result = await runtime.execute({ ...base, userMessage: '先听一会儿' }, { requestId: 'normal-request', exchangeId: 'normal-exchange' })
+  const stages = new Set(recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId).map((entry) => entry.stage))
+
+  assert.equal(stages.has('agent_latency_summary'), true)
+  assert.equal(stages.has('agent_prompt_assembled'), false)
+  assert.equal(stages.has('agent_model_request_snapshot'), false)
+  assert.equal(stages.has('agent_model_raw_output'), false)
+})
+
 test('unified runtime does not expose playback controls without a current track', async () => {
   let request
   const runtime = createMoriAgent(async (value) => {

@@ -3,26 +3,63 @@
  * 输入：本次 Run 的身份信息、阶段名称和阶段数据。
  * 输出：capability_YYYY-MM-DD.log；Debug 日志与用户 Memory、对话存储完全隔离。
  */
-import { appendFile, mkdir } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, unlink } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const directory = fileURLToPath(new URL('../../../logs/', import.meta.url))
 const debugRuns = []
 let writeQueue = Promise.resolve()
+let lastRetentionDate = null
+const OBSERVABILITY_RANK = Object.freeze({ NORMAL: 0, DEBUG: 1, TRACE: 2 })
+
+export function observabilityMode(value = process.env.MORI_AGENT_OBSERVABILITY) {
+  const mode = String(value ?? 'NORMAL').trim().toUpperCase()
+  return Object.hasOwn(OBSERVABILITY_RANK, mode) ? mode : 'NORMAL'
+}
+
+export function capabilityObservation(run, minimumMode, stage, data = {}) {
+  const active = observabilityMode(run.observabilityMode)
+  if (OBSERVABILITY_RANK[active] < OBSERVABILITY_RANK[minimumMode]) return false
+  capabilityStage({ ...run, observabilityMode: active }, stage, data)
+  return true
+}
 
 export function capabilityStage(run, stage, data = {}) {
   const source = run.logSource ?? runtimeLogSource()
-  const entry = { timestamp: new Date().toISOString(), source, requestId: run.requestId ?? null, exchangeId: run.exchangeId ?? null, runId: run.runId, capability: run.capability, promptVersion: run.promptVersion, model: run.model, stage, ...data }
+  const entry = sanitizeLogData({ timestamp: new Date().toISOString(), source, observabilityMode: observabilityMode(run.observabilityMode), requestId: run.requestId ?? null, exchangeId: run.exchangeId ?? null, runId: run.runId, capability: run.capability, promptVersion: run.promptVersion, model: run.model, stage, ...data })
   // 内存副本只服务 Lab 当前进程；磁盘文件才用于跨刷新排查。
   debugRuns.push(entry)
   if (debugRuns.length > 500) debugRuns.splice(0, debugRuns.length - 500)
   writeQueue = writeQueue.catch(() => undefined).then(async () => {
     await mkdir(directory, { recursive: true })
     const date = localDate(entry.timestamp)
-    const prefix = source === 'test' ? 'capability_test' : source === 'debug' ? 'capability_debug' : 'capability'
+    const prefix = entry.observabilityMode === 'TRACE' ? 'capability_trace'
+      : entry.observabilityMode === 'DEBUG' ? 'capability_diagnostic'
+        : source === 'test' ? 'capability_test' : source === 'debug' ? 'capability_debug' : 'capability'
     await appendFile(path.join(directory, `${prefix}_${date}.log`), `${formatCapabilityLogLine(entry)}\n`, 'utf8')
+    if (lastRetentionDate !== date) {
+      lastRetentionDate = date
+      await cleanupExpiredCapabilityLogs(entry.timestamp)
+    }
   }).catch((error) => console.error('[Mori Capability] Failed to write debug log:', error))
+}
+
+async function cleanupExpiredCapabilityLogs(timestamp) {
+  const configured = Number(process.env.MORI_AGENT_LOG_RETENTION_DAYS)
+  const generalDays = Number.isInteger(configured) && configured > 0 ? configured : null
+  const traceConfigured = Number(process.env.MORI_AGENT_TRACE_RETENTION_DAYS)
+  const traceDays = Number.isInteger(traceConfigured) && traceConfigured > 0 ? traceConfigured : 3
+  const files = await readdir(directory).catch(() => [])
+  const now = Date.parse(timestamp)
+  for (const file of files) {
+    const match = /^(capability(?:_[a-z]+)*)_(\d{4}-\d{2}-\d{2})\.log$/u.exec(file)
+    if (!match) continue
+    const days = match[1] === 'capability_trace' ? traceDays : generalDays
+    if (!days) continue
+    const fileDate = Date.parse(`${match[2]}T00:00:00Z`)
+    if (Number.isFinite(fileDate) && now - fileDate > days * 86_400_000) await unlink(path.join(directory, file)).catch(() => undefined)
+  }
 }
 
 export function recentCapabilityLogs() { return debugRuns.slice(-100) }
@@ -130,6 +167,14 @@ function describeStage(entry) {
     agent_route_received: () => `${identity}：收到正式聊天 HTTP 请求。Request ${safe(entry.requestId)}，Exchange ${safe(entry.exchangeId)}，用户输入：${safe(entry.userMessage)}。`,
     agent_route_completed: () => `${identity}：正式聊天 HTTP 响应已生成。Request ${safe(entry.requestId)}，Exchange ${safe(entry.exchangeId)}，Run ${safe(entry.runId)}，动作：${safe(entry.actionType)}，状态码：${safe(entry.httpStatus)}。`,
     agent_route_failed: () => `${identity}：正式聊天链路失败。Request ${safe(entry.requestId)}，Exchange ${safe(entry.exchangeId)}，状态码：${safe(entry.httpStatus)}，原因：${safe(entry.error)}。`,
+    agent_context_sources_collected: () => `${identity}：上下文来源收集完成。${readable(eventData(entry))}。`,
+    agent_context_selection_completed: () => `${identity}：上下文筛选与预算加工完成。${readable(eventData(entry))}。`,
+    agent_prompt_assembled: () => `${identity}：模型 Prompt 已按模块顺序组装。${readable(eventData(entry))}。`,
+    agent_model_request_snapshot: () => `${identity}：模型调用请求快照。${readable(eventData(entry))}。`,
+    agent_model_raw_output: () => `${identity}：模型业务后处理前原始输出。${readable(eventData(entry))}。`,
+    agent_response_postprocessing: () => `${identity}：回复后处理完成。${readable(eventData(entry))}。`,
+    agent_context_budget_summary: () => `${identity}：上下文预算统计。${readable(eventData(entry))}。`,
+    agent_latency_summary: () => `${identity}：本轮阶段耗时汇总。${readable(eventData(entry))}。`,
   }
   return descriptions[entry.stage]?.() ?? `${identity}：进入阶段 ${entry.stage}。`
 }
@@ -137,7 +182,19 @@ function describeStage(entry) {
 function capabilityName(value) {
   return ({ memory: '记忆候选检测', understanding: '用户表达理解', connection: '历史关联发现', reflection: '旧理解反思', companionship: '陪伴行动决策', conversation_agent: 'Mori 对话 Agent' })[value] ?? value
 }
-function eventData(entry) { const { timestamp, source, runId, capability, promptVersion, model, stage, ...data } = entry; return data }
+function eventData(entry) { const { timestamp, source, observabilityMode: _observabilityMode, runId, capability, promptVersion, model, stage, ...data } = entry; return data }
+
+export function sanitizeLogData(value, key = '') {
+  if (sensitiveLogKey(key)) return '[REDACTED]'
+  if (Array.isArray(value)) return value.map((item) => sanitizeLogData(item))
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([childKey, child]) => [childKey, sanitizeLogData(child, childKey)]))
+}
+
+function sensitiveLogKey(key) {
+  const normalized = String(key).replaceAll(/[-_]/gu, '').toLowerCase()
+  return ['apikey','accesstoken','refreshtoken','authorizationheader','cookie','setcookie','secret','password','actionresulttoken'].includes(normalized)
+}
 function agentInputSummary(input) {
   // fakeMemory 可能包含多条记录。日志只保留排障需要的状态和数量，避免真正的错误
   // 被超长 JSON 淹没，也减少用户资料落盘范围。

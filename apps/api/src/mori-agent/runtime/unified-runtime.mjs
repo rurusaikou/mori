@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { END, START, StateGraph, Annotation } from '@langchain/langgraph'
 import { agentStep } from '../shared/agent-types.mjs'
-import { capabilityStage } from '../shared/logger.mjs'
+import { capabilityObservation, capabilityStage, observabilityMode } from '../shared/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../expression/prompts.mjs'
 import {
   isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
@@ -64,6 +64,7 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
         runId, capability: 'conversation_agent', promptVersion: MORI_AGENT_PROMPT_VERSION,
         model: 'unresolved', logSource: options.logSource,
         requestId: correlation.requestId ?? null, exchangeId: correlation.exchangeId ?? null,
+        observabilityMode: observabilityMode(options.observabilityMode), timings: {},
       }
       let latest = { input, runId, started, trace: [] }
       try {
@@ -86,6 +87,7 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
         const trace = [...(latest.trace ?? []), agentStep(runId, 'ERROR', { error })]
         const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model: logRun.model, latency: Date.now() - started, modelCalls: logRun.modelCalls ?? 0 }
         capabilityStage(logRun, 'agent_error', { error })
+        capabilityStage(logRun, 'agent_latency_summary', { phases: logRun.timings, totalMs: meta.latency, status: 'FAILED' })
         capabilityStage(logRun, 'failed', { input, latency: meta.latency, error, modelCalls: meta.modelCalls })
         return { success: false, error, trace, meta }
       }
@@ -105,9 +107,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
     async context(state) {
       const contextStartedAt = Date.now()
       const agentState = createAgentState(state.input)
+      const sourceTimings = {}
       const [relevantMemory, persona] = await Promise.all([
-        prepareRelevantMemory(agentState, options),
-        options.persona ? Promise.resolve(options.persona) : loadMoriPersona(),
+        timedSource(() => prepareRelevantMemory(agentState, options), (duration) => { sourceTimings.memoryMs = duration }),
+        timedSource(() => options.persona ? Promise.resolve(options.persona) : loadMoriPersona(), (duration) => { sourceTimings.personaMs = duration }),
       ])
       const targetTrack = agentState.conversationFocus ?? agentState.currentTrack
       const trackResolution = agentState.conversationFocus
@@ -147,12 +150,43 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}` },
         ...built.messages.slice(1),
       ]
+      const contextPreparationMs = Date.now() - contextStartedAt
+      logRun.timings.contextPreparationMs = contextPreparationMs
+      const traceEnabled = logRun.observabilityMode === 'TRACE'
+      capabilityObservation(logRun, 'DEBUG', 'agent_context_sources_collected', {
+        sources: {
+          persona: { status: persona ? 'COLLECTED' : 'EMPTY', source: options.persona ? 'runtime_option' : 'persona/mori-persona.md', chars: persona.length, durationMs: sourceTimings.personaMs, ...(traceEnabled ? { rawContent: persona } : {}) },
+          conversationHistory: { status: agentState.conversationHistory.length ? 'COLLECTED' : 'NO_RESULT', count: agentState.conversationHistory.length, durationMs: 0, ...(traceEnabled ? { rawContent: agentState.conversationHistory } : {}) },
+          playback: { status: 'COLLECTED', durationMs: 0, value: agentState.playbackState },
+          conversationState: { status: 'COLLECTED', durationMs: 0, ...(traceEnabled ? { rawContent: agentState.conversationState } : {}) },
+          memory: { status: relevantMemory.source.endsWith('_UNAVAILABLE') ? 'PROVIDER_UNAVAILABLE' : relevantMemory.matches.length ? 'COLLECTED' : 'NO_RESULT', source: relevantMemory.source, durationMs: sourceTimings.memoryMs, matchCount: relevantMemory.matches.length, tasteProfileCount: relevantMemory.tasteProfile?.length ?? 0, associationCount: relevantMemory.associations?.length ?? 0, ...(traceEnabled ? { rawContent: relevantMemory } : {}) },
+          musicKnowledge: { status: options.musicKnowledgeLookup?.availability?.available === false ? 'PROVIDER_UNAVAILABLE' : (agentState.conversationState.musicKnowledge?.length ?? 0) ? 'CACHED_CONTEXT_COLLECTED' : 'NOT_RETRIEVED', durationMs: 0, cachedCount: agentState.conversationState.musicKnowledge?.length ?? 0, providerAvailability: options.musicKnowledgeLookup?.availability ?? null },
+        },
+        collectionMs: contextPreparationMs,
+      })
+      capabilityObservation(logRun, 'DEBUG', 'agent_context_selection_completed', {
+        history: built.observability.history, latestMessage: built.observability.latestMessage,
+        operations: { summarized: false, deduplicated: false, retractedAssistantFactsFiltered: agentState.conversationState.retractedFacts?.length > 0, budgetClippingApplied: built.observability.promptModules.some((module) => module.truncated) },
+        ...(traceEnabled ? { selectedMessages: built.messages.slice(1) } : {}),
+      })
+      const assembledModules = [...built.observability.promptModules, { name: 'tool_instructions', source: 'expression/prompts.mjs#UNIFIED_TOOL_PROMPT', rawChars: UNIFIED_TOOL_PROMPT.length, injectedChars: UNIFIED_TOOL_PROMPT.length, truncated: false, content: UNIFIED_TOOL_PROMPT }]
+      capabilityObservation(logRun, 'DEBUG', 'agent_prompt_assembled', {
+        promptVersion: MORI_AGENT_PROMPT_VERSION, order: assembledModules.map((module) => module.name),
+        modules: assembledModules.map((module) => ({ name: module.name, source: module.source, rawChars: module.rawChars, injectedChars: module.injectedChars, truncated: module.truncated, ...(traceEnabled ? { content: module.content } : {}) })),
+        messageRoles: messages.map((message) => message.role), messageCount: messages.length,
+        ...(traceEnabled ? { completeMessages: messages } : {}),
+      })
+      capabilityObservation(logRun, 'DEBUG', 'agent_context_budget_summary', {
+        modules: assembledModules.map((module) => ({ name: module.name, chars: module.injectedChars, estimatedTokens: estimateTokens(module.injectedChars), injected: module.injectedChars > 0, truncated: module.truncated })),
+        history: built.observability.history, actual: built.budget,
+        totalPromptChars: promptChars(messages), estimatedTokens: estimateTokens(promptChars(messages)),
+      })
       capabilityStage(logRun, 'agent_unified_context_ready', {
         messageCount: messages.length, activeTopic: agentState.conversationState.activeTopic,
         currentTrack: agentState.currentTrack, previousTrack: agentState.playbackState.previousTrack,
         relevantMemoryCount: relevantMemory.matches.length, tools: toolDefinitions.map((tool) => tool.name),
         contextBudget: built.budget,
-        contextPreparationMs: Date.now() - contextStartedAt,
+        contextPreparationMs,
       })
       return {
         // Prompt messages 和预算是本次模型调用资料，不是产品 Conversation Context。
@@ -222,15 +256,28 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       capabilityStage(logRun, 'agent_flow_analysis', decisionView.analysis)
       capabilityStage(logRun, 'agent_flow_decision', decisionView.decision)
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
+      const postprocessingStartedAt = Date.now()
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
       const knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
-      const directResponse = safePublicReply(
-        playbackIssue ? safePlaybackFallback(playbackIssue)
-          : knowledgeIssue ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability)
-            : correction && !firstResponse.content.trim() ? safeMusicCorrectionResponse()
-              : firstResponse.content,
-      )
+      const groundedDirectResponse = playbackIssue ? safePlaybackFallback(playbackIssue)
+        : knowledgeIssue ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability)
+          : correction && !firstResponse.content.trim() ? safeMusicCorrectionResponse()
+            : firstResponse.content
+      const directResponse = safePublicReply(groundedDirectResponse)
+      const postprocessingMs = Date.now() - postprocessingStartedAt
+      logRun.timings.responsePostprocessingMs = (logRun.timings.responsePostprocessingMs ?? 0) + postprocessingMs
+      capabilityObservation(logRun, 'DEBUG', 'agent_response_postprocessing', {
+        phase: 'direct_response', changed: directResponse !== firstResponse.content,
+        processors: [
+          { name: 'playbackFactIssue', triggered: Boolean(playbackIssue), reason: playbackIssue ?? null },
+          { name: 'musicFactIssue', triggered: Boolean(knowledgeIssue), reason: knowledgeIssue ?? null },
+          { name: 'musicCorrectionFallback', triggered: Boolean(correction && !firstResponse.content.trim()), reason: correction && !firstResponse.content.trim() ? 'EMPTY_CORRECTION_RESPONSE' : null },
+          { name: 'safePublicReply', triggered: directResponse !== groundedDirectResponse, reason: directResponse !== groundedDirectResponse ? 'PUBLIC_TEXT_SANITIZATION' : null },
+        ],
+        durationMs: postprocessingMs,
+        ...(logRun.observabilityMode === 'TRACE' ? { before: firstResponse.content, after: directResponse } : { beforeChars: firstResponse.content.length, afterChars: directResponse.length }),
+      })
       const directRetraction = correction ? {
         statement: previousAssistant, reason: 'user_correction', lookupId: `correction_${randomUUID()}`, retractedAt: new Date().toISOString(),
       } : null
@@ -281,6 +328,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
     },
 
     async tool(state) {
+      const toolStartedAt = Date.now()
       const calls = state.firstResponse.toolCalls
       onStreamEvent?.({ type: 'reset' })
       onStreamEvent?.({ type: 'tool_start', name: calls[0]?.name ?? 'tool' })
@@ -473,6 +521,16 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         ?? (correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant) : null)
       const immediateIssue = correction || evidenceScopedResponse ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
       const immediateResponse = immediateIssue ? safeMusicFactResponse(immediateCandidate ?? '', immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate
+      capabilityObservation(logRun, 'DEBUG', 'agent_response_postprocessing', {
+        phase: 'tool_immediate_response', changed: immediateResponse !== immediateCandidate,
+        processors: [
+          { name: 'safeToolResponse', triggered: Boolean(action), reason: action ? 'SIDE_EFFECT_PENDING_FACT_BOUNDARY' : null },
+          { name: 'deterministicKnowledgeResponse', triggered: evidenceScopedResponse, reason: evidenceScopedResponse ? 'KNOWLEDGE_RESULT_SCOPED_BY_CODE' : null },
+          { name: 'musicCorrectionFallback', triggered: correction && !correctionWasVerified, reason: correction && !correctionWasVerified ? 'UNVERIFIED_CORRECTION' : null },
+          { name: 'musicFactIssue', triggered: Boolean(immediateIssue), reason: immediateIssue ?? null },
+        ],
+        ...(logRun.observabilityMode === 'TRACE' ? { before: immediateCandidate, after: immediateResponse } : { beforeChars: immediateCandidate?.length ?? 0, afterChars: immediateResponse?.length ?? 0 }),
+      })
       // A side-effect plan is an internal hand-off, not a user-visible response. Keep the Tool
       // status on screen until Extension execution produces the confirmed final message.
       if (immediateResponse && !action) onStreamEvent?.({ type: 'delta', text: immediateResponse })
@@ -497,6 +555,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         userVisibleReason: immediateResponse ?? rejectedMusicActionResponse(actionRejection.code),
         observedAt: Date.now(),
       } : null
+      logRun.timings.toolExecutionMs = (logRun.timings.toolExecutionMs ?? 0) + Date.now() - toolStartedAt
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
         context: (action || proposal || actionRejection || feedbackResponse || verifiedKnowledge.length) ? {
@@ -516,6 +575,12 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         phase: 'read_only_tool_final_response', modelCalls: logRun.modelCalls,
         messageCount: state.messages.length, maxTokens: request.maxTokens,
       })
+      if (logRun.observabilityMode === 'TRACE') {
+        const requestSnapshot = typeof agentLlm.requestSnapshot === 'function'
+          ? agentLlm.requestSnapshot(request)
+          : { apiStyle: 'injected_transport', endpoint: null, body: { messages: request.messages, tools: [], toolChoice: request.toolChoice, maxTokens: request.maxTokens } }
+        capabilityObservation(logRun, 'TRACE', 'agent_model_request_snapshot', { phase: 'read_only_tool_final_response', modelCall: logRun.modelCalls, request: requestSnapshot })
+      }
       // 读取结果可能包含外部音乐事实，必须等完整回复通过事实门后再一次性发出；
       // 这里仍记录真实 TTFT，但不把未经校验的 delta 提前展示给用户。
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
@@ -531,6 +596,12 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         })
         : await agentLlm(request)
       logRun.model = response.model
+      const finalModelLatencyMs = Date.now() - modelStartedAt
+      logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + finalModelLatencyMs
+      capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
+        phase: 'read_only_tool_final_response', modelCall: logRun.modelCalls,
+        raw: { content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
+      })
       const final = normalizeResponse(response)
       if (final.toolCalls.length) throw new Error('Agent LLM 在无工具收尾轮仍返回 Tool Call')
       const finalIncomplete = ['incomplete', 'failed'].includes(response.completion?.status)
@@ -539,6 +610,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         completion: response.completion, tokenUsage: response.tokenUsage,
         actionCandidateCreated: false, fallback: 'READ_TOOL_SAFE_FALLBACK', modelCalls: logRun.modelCalls,
       })
+      const postprocessingStartedAt = Date.now()
       const candidate = !finalIncomplete && final.content.trim()
         ? final.content.trim()
         : '我拿到的信息还没有整理成可靠的回答。你可以再问我一次。'
@@ -555,6 +627,20 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           : knowledgeIssue ? safeMusicFactResponse(candidate, knowledgeIssue, { ...state.agentState, toolResult: state.toolResult }, options.musicKnowledgeLookup?.availability)
             : candidate
       const finalResponse = safePublicReply(safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse))
+      const postprocessingMs = Date.now() - postprocessingStartedAt
+      logRun.timings.responsePostprocessingMs = (logRun.timings.responsePostprocessingMs ?? 0) + postprocessingMs
+      capabilityObservation(logRun, 'DEBUG', 'agent_response_postprocessing', {
+        phase: 'read_only_tool_final_response', changed: finalResponse !== final.content,
+        processors: [
+          { name: 'incompleteFallback', triggered: finalIncomplete, reason: finalIncomplete ? response.completion?.status : null },
+          { name: 'musicCorrectionFallback', triggered: correction, reason: correction ? 'UNVERIFIED_CORRECTION' : null },
+          { name: 'playbackFactIssue', triggered: Boolean(playbackIssue), reason: playbackIssue ?? null },
+          { name: 'musicFactIssue', triggered: Boolean(knowledgeIssue), reason: knowledgeIssue ?? null },
+          { name: 'safeToolResponse', triggered: finalResponse !== modelFinalResponse, reason: 'TOOL_RESULT_FACT_BOUNDARY_OR_PUBLIC_SANITIZATION' },
+        ],
+        durationMs: postprocessingMs,
+        ...(logRun.observabilityMode === 'TRACE' ? { before: final.content, after: finalResponse } : { beforeChars: final.content.length, afterChars: finalResponse.length }),
+      })
       // 读取型 Tool 的收尾文本可能重新引入 Tool Result 不支持的音乐事实。先完整校验，
       // 再一次性发出，避免用户先看到错误内容、随后又被 reset。
       emitVerifiedText(onStreamEvent, [], finalResponse)
@@ -564,7 +650,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         response: finalResponse,
         tools: state.toolResult?.observations?.map(({ call }) => call.name) ?? [],
         playbackFactIssue: playbackIssue, musicFactIssue: knowledgeIssue, modelCalls: logRun.modelCalls,
-        modelLatencyMs: Date.now() - modelStartedAt,
+        modelLatencyMs: finalModelLatencyMs,
         ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
         streamed: firstDeltaAt !== null,
       })
@@ -698,6 +784,12 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     phase, modelCalls: logRun.modelCalls, messageCount: request.messages.length,
     promptChars: promptChars(request.messages), toolCount: request.tools.length, maxTokens: request.maxTokens,
   })
+  if (logRun.observabilityMode === 'TRACE') {
+    const requestSnapshot = typeof agentLlm.requestSnapshot === 'function'
+      ? agentLlm.requestSnapshot(request)
+      : { apiStyle: 'injected_transport', endpoint: null, body: { messages: request.messages, tools: request.tools, toolChoice: request.toolChoice, maxTokens: request.maxTokens } }
+    capabilityObservation(logRun, 'TRACE', 'agent_model_request_snapshot', { phase, modelCall: logRun.modelCalls, request: requestSnapshot })
+  }
   let response
   try {
     response = typeof agentLlm.stream === 'function' && onStreamEvent
@@ -740,12 +832,19 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     })
     throw cause
   }
+  const modelLatencyMs = Date.now() - startedAt
+  logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + modelLatencyMs
+  capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
+    phase, modelCall: logRun.modelCalls,
+    raw: { content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
+    stream: { chunkCount: chunks.length, receivedChars: chunks.join('').length, forwardedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0), held: holdForMusicFactCheck, holdReason: streamHoldReason },
+  })
   return {
     phase, response, chunks, forwardedChunks,
     userVisibleStreamedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0),
     streamHeld: holdForMusicFactCheck,
     streamHoldReason,
-    modelLatencyMs: Date.now() - startedAt,
+    modelLatencyMs,
     ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
   }
 }
@@ -777,6 +876,13 @@ function compactRetryMessages(messages) {
 
 function promptChars(messages) {
   return messages.reduce((sum, message) => sum + String(message.content ?? '').length, 0)
+}
+
+function estimateTokens(chars) { return Math.ceil(Number(chars || 0) / 4) }
+
+async function timedSource(load, record) {
+  const startedAt = Date.now()
+  try { return await load() } finally { record(Date.now() - startedAt) }
 }
 
 function attemptLogData(attempt, contract) {

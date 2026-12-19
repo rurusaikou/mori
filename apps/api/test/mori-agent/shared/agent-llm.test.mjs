@@ -8,6 +8,20 @@ const tool = {
   parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
 }
 
+test('request snapshot uses the real protocol body and never includes credentials', () => {
+  const llm = createAgentLlm({ env: {
+    MORI_LLM_ENDPOINT: 'http://user:password@llm.test/v1/chat/completions?api_key=secret', MORI_LLM_MODEL: 'snapshot-model',
+    MORI_LLM_API_STYLE: 'chat_completions', MORI_LLM_API_KEY: 'top-secret', MORI_LLM_REASONING_EFFORT: 'low',
+  } })
+  const snapshot = llm.requestSnapshot({ messages: [{ role: 'user', content: '你好' }], tools: [tool], toolChoice: 'auto', maxTokens: 321 })
+  assert.equal(snapshot.body.model, 'snapshot-model')
+  assert.equal(snapshot.body.max_tokens, 321)
+  assert.equal(snapshot.body.reasoning_effort, 'low')
+  assert.equal(snapshot.body.tools[0].function.name, 'search_memory')
+  assert.equal(snapshot.endpoint, 'http://llm.test/v1/chat/completions')
+  assert.doesNotMatch(JSON.stringify(snapshot), /top-secret|password|api_key/u)
+})
+
 test('Chat Completions transport keeps message roles and parses a native function call', async () => {
   let requestBody
   const llm = createAgentLlm({

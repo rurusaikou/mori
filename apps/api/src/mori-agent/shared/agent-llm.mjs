@@ -48,7 +48,28 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
       ? consumeResponsesStream(response.body, model, onEvent)
       : consumeChatStream(response.body, model, onEvent)
   }
+  // Observability uses the exact protocol body builder used by fetch. Headers are intentionally
+  // excluded so API keys and Authorization values can never enter Agent logs.
+  runAgentLlm.requestSnapshot = function requestSnapshot({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200 }) {
+    const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
+    const model = env.MORI_LLM_MODEL?.trim() ?? null
+    const reasoningEffort = configuredReasoningEffort(env)
+    const body = apiStyle === 'responses'
+      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
+      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
+    return { apiStyle, endpoint: safeEndpoint(resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle)), body }
+  }
   return runAgentLlm
+}
+
+function safeEndpoint(value) {
+  if (!value) return null
+  const url = new URL(value)
+  url.username = ''
+  url.password = ''
+  url.search = ''
+  url.hash = ''
+  return url.toString()
 }
 
 async function consumeChatStream(body, fallbackModel, onEvent) {

@@ -1,7 +1,22 @@
 /** 验证 Capability 阶段日志对开发者可读，避免退回纯 JSON 串。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatCapabilityLogLine } from '../../../src/mori-agent/shared/logger.mjs'
+import { formatCapabilityLogLine, observabilityMode, sanitizeLogData } from '../../../src/mori-agent/shared/logger.mjs'
+
+test('observability defaults to NORMAL and log sanitization removes credentials only', () => {
+  assert.equal(observabilityMode(), 'NORMAL')
+  assert.equal(observabilityMode('trace'), 'TRACE')
+  assert.deepEqual(sanitizeLogData({ apiKey: 'secret', access_token: 'token', tokenUsage: { total: 2 }, authorizationQuote: '暂停一下' }), {
+    apiKey: '[REDACTED]', access_token: '[REDACTED]', tokenUsage: { total: 2 }, authorizationQuote: '暂停一下',
+  })
+})
+
+test('formats the eight observability events as readable stages', () => {
+  const base = { timestamp: '2026-12-19T00:00:00.000Z', runId: 'observe-1', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.6' }
+  for (const stage of ['agent_context_sources_collected','agent_context_selection_completed','agent_prompt_assembled','agent_model_request_snapshot','agent_model_raw_output','agent_response_postprocessing','agent_context_budget_summary','agent_latency_summary']) {
+    assert.doesNotMatch(formatCapabilityLogLine({ ...base, stage, value: 1 }), /进入阶段/u)
+  }
+})
 
 test('formats a completed capability run as readable Chinese text', () => {
   const line = formatCapabilityLogLine({ source: 'test', timestamp: '2026-11-08T12:00:00.000Z', runId: 'run-1', capability: 'memory', promptVersion: 'memory-v0.2', stage: 'completed', latency: 238, output: { facts: [], moments: [] } })
