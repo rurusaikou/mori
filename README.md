@@ -29,7 +29,7 @@ pnpm dev:host     # 终端 2：启动 http://127.0.0.1:3210/playback-host/
 pnpm dev:api      # 终端 3：从 .env.local 读取音乐特征与 LLM 配置
 ```
 
-然后：
+然后： 
 
 1. 打开 `chrome://extensions` 并开启开发者模式。
 2. 选择“加载已解压的扩展程序”，加载仓库中的 `apps/extension/`，不要加载 `apps/extension/build/`。

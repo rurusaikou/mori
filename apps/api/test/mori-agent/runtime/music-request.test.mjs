@@ -97,3 +97,12 @@ test('grounding distinguishes a release question and an attributed user premise 
   assert.equal(musicFactIssue('听你说她最近发新歌了，你想现在听听看吗？', state), null)
   assert.equal(musicFactIssue('她最近发布了一首新歌。', state)?.type, 'UNVERIFIED_RELEASE_CLAIM')
 })
+
+test('grounding accepts an attributed work name supplied by the user without book-title marks', async () => {
+  const { musicFactIssue } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const state = createAgentState({ userMessage: '百年好合可以吗', currentTrack: track })
+
+  assert.equal(musicFactIssue('你说的《百年好合》可以，我们就聊这首。', state), null)
+  assert.equal(musicFactIssue('《百年好合》是她演唱的作品。', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
+  assert.equal(musicFactIssue('你说的《百年好合加长版》可以。', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
+})

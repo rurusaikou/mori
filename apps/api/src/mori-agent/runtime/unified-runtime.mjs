@@ -50,6 +50,18 @@ const TOOL_PARAMETERS = {
     }, required: ['query', 'response', 'conditions'], additionalProperties: false,
   },
 }
+const COMPACT_MUSIC_TOOL_PARAMETERS = {
+  search_music: {
+    type: 'object', properties: { musicQuery: musicQuerySchema }, required: ['musicQuery'], additionalProperties: false,
+  },
+  recommend_music: {
+    type: 'object', properties: {
+      musicQuery: musicQuerySchema,
+      continueSelection: { type: 'boolean' },
+      authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] },
+    }, required: ['musicQuery', 'continueSelection', 'authorizationSource'], additionalProperties: false,
+  },
+}
 // Tool 名称白名单与 JSON Schema 是两种职责。get_track_insight 的 Schema 由实际
 // Provider/Evidence 能力动态生成，因此只进入名称白名单，不再保留第二份静态 Schema。
 const KNOWN_TOOL_NAMES = new Set([...Object.keys(TOOL_PARAMETERS), 'get_track_insight'])
@@ -64,7 +76,7 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
         runId, capability: 'conversation_agent', promptVersion: MORI_AGENT_PROMPT_VERSION,
         model: 'unresolved', logSource: options.logSource,
         requestId: correlation.requestId ?? null, exchangeId: correlation.exchangeId ?? null,
-        observabilityMode: observabilityMode(options.observabilityMode), timings: {},
+        observabilityMode: observabilityMode(options.observabilityMode), timings: {}, musicKnowledgeLookupCount: 0,
       }
       let latest = { input, runId, started, trace: [] }
       try {
@@ -97,6 +109,7 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
 
 function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }) {
   const { musicSearchMode } = validateRuntimeOptions(options)
+  const musicToolSchemaMode = options.musicToolSchemaMode === 'compact' ? 'compact' : 'legacy'
   let safeTools = {}
   // Trace is returned for programmatic diagnosis. Capability logs already have explicit,
   // summarized stages for these nodes; mirroring every Trace step produced duplicate empty-looking
@@ -141,13 +154,18 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       const toolDefinitions = tools.map((tool) => ({
         name: tool.name,
         description: tool.description,
-        parameters: tool.parameters ?? TOOL_PARAMETERS[tool.name],
+        parameters: COMPACT_MUSIC_TOOL_PARAMETERS[tool.name] && musicToolSchemaMode === 'compact'
+          ? COMPACT_MUSIC_TOOL_PARAMETERS[tool.name]
+          : tool.parameters ?? TOOL_PARAMETERS[tool.name],
       }))
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
       const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability })
+      const schemaExperimentInstruction = musicToolSchemaMode === 'compact'
+        ? '\n\n【精简音乐参数实验】search_music 只提交 musicQuery；recommend_music 只提交 musicQuery、continueSelection 和 authorizationSource。旧 query、target、conditions、task、excludeCurrentTrack 由 Runtime 兼容转换，不要生成。'
+        : ''
       const messages = [
-        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}` },
+        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}${schemaExperimentInstruction}` },
         ...built.messages.slice(1),
       ]
       const contextPreparationMs = Date.now() - contextStartedAt
@@ -169,7 +187,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         operations: { summarized: false, deduplicated: false, retractedAssistantFactsFiltered: agentState.conversationState.retractedFacts?.length > 0, budgetClippingApplied: built.observability.promptModules.some((module) => module.truncated) },
         ...(traceEnabled ? { selectedMessages: built.messages.slice(1) } : {}),
       })
-      const assembledModules = [...built.observability.promptModules, { name: 'tool_instructions', source: 'expression/prompts.mjs#UNIFIED_TOOL_PROMPT', rawChars: UNIFIED_TOOL_PROMPT.length, injectedChars: UNIFIED_TOOL_PROMPT.length, truncated: false, content: UNIFIED_TOOL_PROMPT }]
+      const effectiveToolPrompt = `${UNIFIED_TOOL_PROMPT}${schemaExperimentInstruction}`
+      const assembledModules = [...built.observability.promptModules, { name: 'tool_instructions', source: 'expression/prompts.mjs#UNIFIED_TOOL_PROMPT', rawChars: effectiveToolPrompt.length, injectedChars: effectiveToolPrompt.length, truncated: false, content: effectiveToolPrompt }]
       capabilityObservation(logRun, 'DEBUG', 'agent_prompt_assembled', {
         promptVersion: MORI_AGENT_PROMPT_VERSION, order: assembledModules.map((module) => module.name),
         modules: assembledModules.map((module) => ({ name: module.name, source: module.source, rawChars: module.rawChars, injectedChars: module.injectedChars, truncated: module.truncated, ...(traceEnabled ? { content: module.content } : {}) })),
@@ -283,7 +302,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       } : null
       if (directRetraction) capabilityStage(logRun, 'agent_music_fact_retracted', directRetraction)
       if (knowledgeIssue) capabilityStage(logRun, 'agent_music_grounding_failed', {
-        issue: knowledgeIssue, lookupInvoked: false, providerAvailability: options.musicKnowledgeLookup?.availability ?? null,
+        issue: knowledgeIssue, lookupInvoked: logRun.musicKnowledgeLookupCount > 0,
+        lookupCount: logRun.musicKnowledgeLookupCount,
+        providerAvailability: options.musicKnowledgeLookup?.availability ?? null,
       })
       if (!firstResponse.toolCalls.length) emitVerifiedText(onStreamEvent, selectedAttempt.forwardedChunks ?? [], directResponse)
       if (!firstResponse.toolCalls.length) capabilityStage(logRun, 'agent_flow_result', {
@@ -302,6 +323,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         playbackFactIssue: playbackIssue, musicFactIssue: knowledgeIssue,
         completion: selectedAttempt.response.completion ?? null,
         tokenUsage: decisionTokenUsage(attempts), modelCalls: logRun.modelCalls,
+        tokenAccounting: tokenAccounting(attempts),
+        musicKnowledgeLookupInvoked: logRun.musicKnowledgeLookupCount > 0,
+        musicKnowledgeLookupCount: logRun.musicKnowledgeLookupCount,
         modelLatencyMs: attempts.reduce((total, attempt) => total + attempt.modelLatencyMs, 0),
         ttftMs: selectedAttempt.ttftMs,
         streamed: selectedAttempt.ttftMs !== null,
@@ -354,7 +378,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           tool: call.name, actionId: actionCandidateId, arguments: call.arguments,
         })
         const tool = safeTools[call.name]
-        let args = call.arguments
+        let args = expandExperimentalMusicArguments(call.name, call.arguments, state.agentState, musicToolSchemaMode)
         let validationError = isMusicSideEffectTool(call.name) ? null : validateToolArguments(call.name, args, tool)
         let observation
         // 音乐事实纠错只撤回旧 Claim，不拥有阻断本轮合法动作的权限。用户可以在指出
@@ -432,6 +456,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
               if (call.name === 'get_track_insight' && args.entity) capabilityStage(logRun, 'agent_music_knowledge_started', {
                 entity: args.entity, aspect: args.aspect ?? 'facts', refresh: args.refresh === true,
               })
+              if (call.name === 'get_track_insight') logRun.musicKnowledgeLookupCount += 1
               const result = await tool.execute(args)
               observation = { ok: true, result }
               if (call.name === 'get_track_insight' && result.knowledge) capabilityStage(logRun, 'agent_music_knowledge_completed', {
@@ -491,6 +516,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       }
       const toolResult = { observations }
       capabilityStage(logRun, 'agent_flow_tool_result', {
+        musicKnowledgeLookupInvoked: logRun.musicKnowledgeLookupCount > 0,
+        musicKnowledgeLookupCount: logRun.musicKnowledgeLookupCount,
         results: observations.map(({ call, observation }) => ({
           tool: call.name, ok: observation.ok,
           status: observation.result?.status ?? null,
@@ -653,6 +680,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         modelLatencyMs: finalModelLatencyMs,
         ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
         streamed: firstDeltaAt !== null,
+        musicKnowledgeLookupInvoked: logRun.musicKnowledgeLookupCount > 0,
+        musicKnowledgeLookupCount: logRun.musicKnowledgeLookupCount,
       })
       if (state.action) capabilityStage(logRun, 'agent_planned_response', { response: finalResponse, plannedAction: state.action })
       return {
@@ -715,6 +744,25 @@ function mergeKnowledgeContext(existing = [], incoming = []) {
     keyed.set(key, item)
   }
   return [...keyed.values()].slice(-8)
+}
+
+function expandExperimentalMusicArguments(name, args, state, mode) {
+  if (mode !== 'compact' || !['search_music', 'recommend_music'].includes(name) || !args?.musicQuery) return args
+  const entity = args.musicQuery.entity
+  const query = [entity?.artist, entity?.title, entity?.album, entity?.version].filter(Boolean).join(' ') || state.userMessage.trim()
+  const currentUri = state.playbackState?.currentTrack?.uri ?? state.currentTrack?.uri
+  const exclusions = args.musicQuery.exclusions?.uris ?? []
+  const excludeCurrentTrack = Boolean(currentUri && exclusions.includes(currentUri))
+  if (name === 'search_music') return {
+    query, excludeCurrentTrack, target: entity ?? null, task: null, musicQuery: args.musicQuery,
+  }
+  return {
+    query, excludeCurrentTrack,
+    continueSelection: args.continueSelection === true,
+    authorizationSource: args.authorizationSource ?? 'CURRENT_TURN',
+    conditions: entity || args.musicQuery.preferences ? { target: entity ?? null, features: args.musicQuery.preferences ?? null } : null,
+    task: null, musicQuery: args.musicQuery,
+  }
 }
 
 function validateToolArguments(name, args, tool = null) {
@@ -780,9 +828,11 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
   let pendingSentence = ''
   let holdForMusicFactCheck = bufferText
   let streamHoldReason = bufferText ? 'REQUEST_REQUIRES_FACT_CHECK' : null
+  const requestPromptChars = promptChars(request.messages)
   capabilityStage(logRun, 'agent_unified_model_started', {
     phase, modelCalls: logRun.modelCalls, messageCount: request.messages.length,
-    promptChars: promptChars(request.messages), toolCount: request.tools.length, maxTokens: request.maxTokens,
+    promptChars: requestPromptChars, estimatedPromptTokens: estimateTokens(requestPromptChars),
+    toolCount: request.tools.length, maxTokens: request.maxTokens,
   })
   if (logRun.observabilityMode === 'TRACE') {
     const requestSnapshot = typeof agentLlm.requestSnapshot === 'function'
@@ -826,7 +876,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     capabilityStage(logRun, 'agent_unified_transport_failed', {
       phase, error: cause instanceof Error ? cause.message : String(cause),
       modelCalls: logRun.modelCalls, messageCount: request.messages.length,
-      promptChars: promptChars(request.messages), toolCount: request.tools.length,
+      promptChars: requestPromptChars, estimatedPromptTokens: estimateTokens(requestPromptChars), toolCount: request.tools.length,
       maxTokens: request.maxTokens, modelLatencyMs: Date.now() - startedAt,
       receivedTextLength: chunks.join('').length,
     })
@@ -844,6 +894,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     userVisibleStreamedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0),
     streamHeld: holdForMusicFactCheck,
     streamHoldReason,
+    requestPromptChars,
     modelLatencyMs,
     ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
   }
@@ -892,8 +943,28 @@ function attemptLogData(attempt, contract) {
     decisionType: normalized.decisionType, contentLength: normalized.content.length,
     toolCallCount: normalized.toolCalls.length, completion: attempt.response.completion ?? null,
     tokenUsage: attempt.response.tokenUsage ?? null,
+    promptChars: attempt.requestPromptChars,
+    estimatedPromptTokens: estimateTokens(attempt.requestPromptChars),
     modelLatencyMs: attempt.modelLatencyMs, ttftMs: attempt.ttftMs,
   }
+}
+
+function tokenAccounting(attempts) {
+  const estimatedPromptTokens = attempts.reduce((sum, attempt) => sum + (attempt.estimatedPromptTokens ?? 0), 0)
+  const actualPromptTokens = attempts.reduce((sum, attempt) => sum + promptTokens(attempt.tokenUsage), 0)
+  return {
+    estimatedPromptTokens,
+    actualPromptTokens: actualPromptTokens || null,
+    ...(actualPromptTokens ? {
+      estimateDelta: actualPromptTokens - estimatedPromptTokens,
+      actualToEstimateRatio: Number((actualPromptTokens / Math.max(1, estimatedPromptTokens)).toFixed(2)),
+    } : {}),
+  }
+}
+
+function promptTokens(usage) {
+  if (!usage || typeof usage !== 'object') return 0
+  return Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokens ?? 0) || 0
 }
 
 function decisionTokenUsage(attempts) {

@@ -53,7 +53,7 @@ test('TRACE observability reconstructs context, prompt, model, postprocessing an
   let calls = 0
   const runtime = createMoriAgent(async () => {
     calls += 1
-    return { content: '我也觉得这个联想挺妙。', toolCalls: [], model: 'observe-model', tokenUsage: { total_tokens: 8 }, completion: { status: 'completed', finishReason: 'stop', incompleteDetails: null } }
+    return { content: '我也觉得这个联想挺妙。', toolCalls: [], model: 'observe-model', tokenUsage: { prompt_tokens: 640, completion_tokens: 8, total_tokens: 648 }, completion: { status: 'completed', finishReason: 'stop', incompleteDetails: null } }
   }, { runtime: 'unified', persona: 'Mori Persona', logSource: 'test', observabilityMode: 'TRACE' })
   const result = await runtime.execute({ ...base, userMessage: '这个前奏很有意思' }, { requestId: 'observe-request', exchangeId: 'observe-exchange' })
   const entries = recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId)
@@ -64,6 +64,9 @@ test('TRACE observability reconstructs context, prompt, model, postprocessing an
   assert.equal(entries.find((entry) => entry.stage === 'agent_model_raw_output').raw.content, '我也觉得这个联想挺妙。')
   assert.equal(entries.find((entry) => entry.stage === 'agent_prompt_assembled').requestId, 'observe-request')
   assert.equal(entries.find((entry) => entry.stage === 'agent_prompt_assembled').exchangeId, 'observe-exchange')
+  const modelSummary = entries.find((entry) => entry.stage === 'agent_unified_model_response')
+  assert.equal(modelSummary.tokenAccounting.actualPromptTokens, 640)
+  assert.equal(modelSummary.tokenAccounting.estimateDelta, 640 - modelSummary.tokenAccounting.estimatedPromptTokens)
 })
 
 test('NORMAL observability keeps operational metrics without full prompt or model snapshots', async () => {
@@ -91,6 +94,34 @@ test('unified runtime does not expose playback controls without a current track'
   })
   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), false)
   assert.equal(request.tools.some((tool) => tool.name === 'recommend_music'), true)
+})
+
+test('eval-only compact music schema is expanded by Runtime without changing the production contract', async () => {
+  let request
+  const musicQuery = {
+    entity: { title: null, artist: '徐佳莹', album: null, version: null },
+    scope: { type: 'ALL_ACCESSIBLE', playlistId: null, playlistName: null },
+    filters: [], preferences: null,
+    sort: [{ field: 'RELEASE_DATE', direction: 'DESC' }], exclusions: { uris: [] }, limit: 1,
+  }
+  const runtime = createMoriAgent(async (value) => {
+    request = value
+    return { content: '', model: 'unified-test', tokenUsage: null, toolCalls: [{
+      id: 'compact-recommend', name: 'recommend_music',
+      arguments: { musicQuery, continueSelection: false, authorizationSource: 'CURRENT_TURN' },
+    }] }
+  }, { runtime: 'unified', persona: 'Mori Persona', musicSearchMode: 'library', musicToolSchemaMode: 'compact', logSource: 'test' })
+  const result = await runtime.execute({
+    ...base, userMessage: '我们听徐佳莹的新歌吧', currentTrack: null,
+    playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' },
+  })
+
+  const schema = request.tools.find((tool) => tool.name === 'recommend_music').parameters
+  assert.deepEqual(schema.required, ['musicQuery', 'continueSelection', 'authorizationSource'])
+  assert.equal(result.success, true, result.error)
+  assert.equal(result.action.intent, 'RECOMMEND')
+  assert.equal(result.action.query, '徐佳莹')
+  assert.deepEqual(result.action.musicQuery, musicQuery)
 })
 
 test('unified correction retracts the previous claim and does not expand with new titles', async () => {
@@ -155,6 +186,10 @@ test('unified correction allows an explicit refresh lookup and answers from its 
   assert.match(result.finalResponse, /当前查询范围未找到/)
   assert.doesNotMatch(result.finalResponse, /确实没有/)
   assert.equal(result.conversationContext.conversationState.retractedFacts.at(-1).statement, '徐佳莹演唱了《不存在的歌》。')
+  const toolResultLog = recentCapabilityLogs().filter((entry) => entry.runId === result.meta.runId)
+    .find((entry) => entry.stage === 'agent_flow_tool_result')
+  assert.equal(toolResultLog.musicKnowledgeLookupInvoked, true)
+  assert.equal(toolResultLog.musicKnowledgeLookupCount, 1)
 })
 
 test('unified direct replies do not affirm unverified release timing or performer attribution', async () => {

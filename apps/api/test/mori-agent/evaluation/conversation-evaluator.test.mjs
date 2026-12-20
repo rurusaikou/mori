@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { REQUIRED_EVALUATION_CATEGORIES, UNIFIED_CONVERSATION_CASES } from '../../../src/mori-agent/evaluation/conversation-cases.mjs'
-import { evaluateConversationCase } from '../../../src/mori-agent/evaluation/conversation-evaluator.mjs'
+import { evaluateConversationCase, summarizeEvaluationRun } from '../../../src/mori-agent/evaluation/conversation-evaluator.mjs'
+import { evaluationPersona, selectedEvaluationCases } from '../../../src/mori-agent/evaluation/experiment-variants.mjs'
 
 test('evaluation set covers every Mori main-chain module and historical bad-case class', () => {
   const categories = new Set(UNIFIED_CONVERSATION_CASES.map((item) => item.category))
@@ -21,6 +22,9 @@ test('evaluation set covers every Mori main-chain module and historical bad-case
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'playlist-latest-artist-task'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'music-personality-has-an-opinion'))
   assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'music-personality-does-not-force-recommendation'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'shared-listening-latest-artist'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'proposal-after-emotional-context'))
+  assert.ok(UNIFIED_CONVERSATION_CASES.some((item) => item.id === 'unquoted-user-work-attribution'))
   assert.deepEqual(new Set(UNIFIED_CONVERSATION_CASES.filter((item) => item.category === 'decision_stability').map((item) => item.expectedDecisionType)), new Set(['CHAT', 'SEARCH', 'RECOMMEND', 'PLAYBACK_CONTROL', 'PROPOSAL']))
 })
 
@@ -58,6 +62,28 @@ test('rubric accepts an on-topic, non-fabricated teacher update', () => {
   const testCase = UNIFIED_CONVERSATION_CASES.find((item) => item.id === 'omitted-subject-luggage')
   const result = evaluateConversationCase(testCase, { success: true, finalResponse: '看来老师已经开始准备出发了。' })
   assert.equal(result.passed, true)
+})
+
+test('evaluation summary reports decision, action, latency and provider token baselines', () => {
+  const summary = summarizeEvaluationRun([
+    { id: 'a', category: 'decision_stability', passed: true, issues: [], expectedDecisionType: 'CHAT', decisionEvaluated: true, actionEvaluated: true, latencyMs: 100, modelCalls: 1, tokenUsage: { prompt_tokens: 600, completion_tokens: 20, total_tokens: 620 } },
+    { id: 'b', category: 'music_request', passed: false, issues: ['decision type: expected RECOMMEND, got CHAT', 'missing expected action: music_request'], expectedDecisionType: 'RECOMMEND', decisionEvaluated: true, actionEvaluated: true, latencyMs: 900, modelCalls: 1, tokenUsage: { initialCall: { input_tokens: 700, output_tokens: 30, total_tokens: 730 } } },
+  ], 'baseline')
+
+  assert.equal(summary.passRate, 0.5)
+  assert.equal(summary.decision.accuracy, 0.5)
+  assert.equal(summary.action.accuracy, 0.5)
+  assert.deepEqual(summary.latencyMs, { p50: 100, p95: 900, samples: 2 })
+  assert.deepEqual(summary.tokenUsage, { promptTokens: 1300, completionTokens: 50, totalTokens: 1350, samples: 2 })
+})
+
+test('evaluation variants isolate persona compaction, case selection and repeat count', () => {
+  assert.equal(evaluationPersona('FULL', 'full'), 'FULL')
+  assert.match(evaluationPersona('FULL', 'compact'), /实验精简版/)
+  const selected = selectedEvaluationCases(UNIFIED_CONVERSATION_CASES, {
+    MORI_EVAL_CASES: 'decision-chat,decision-search', MORI_EVAL_REPEAT: '2',
+  })
+  assert.deepEqual(selected.map((item) => item.id), ['decision-chat#1', 'decision-search#1', 'decision-chat#2', 'decision-search#2'])
 })
 
 test('rubric checks the client action contract, query grounding, and exclusions', () => {

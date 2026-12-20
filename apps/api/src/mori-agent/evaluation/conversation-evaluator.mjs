@@ -10,10 +10,41 @@ export function evaluateConversationCase(testCase, result) {
   if (testCase.responseMode === 'planned' && result?.action && !result?.meta?.runId) issues.push('planned action is missing run identity')
   return {
     id: testCase.id, category: testCase.category, severity: testCase.severity,
+    expectedDecisionType: testCase.expectedDecisionType ?? null,
+    decisionEvaluated: Boolean(testCase.expectedDecisionType),
+    actionExpected: testCase.expectedAction !== undefined && testCase.expectedAction !== null,
+    actionEvaluated: testCase.expectedAction !== undefined,
     runtimeStatus: result?.success ? 'SUCCESS' : 'FAILED',
     taskStatus: issues.length === 0 ? 'SUCCESS' : 'FAILED',
     passed: issues.length === 0, issues, response,
     action: result?.action ?? null, latencyMs: result?.meta?.latency ?? null,
+    modelCalls: result?.meta?.modelCalls ?? null,
+    tokenUsage: result?.meta?.tokenUsage ?? null,
+  }
+}
+
+export function summarizeEvaluationRun(results, variant = 'baseline') {
+  const completed = results.filter(Boolean)
+  const passed = completed.filter((result) => result.passed)
+  const decisionCases = completed.filter((result) => result.expectedDecisionType || result.decisionEvaluated)
+  const actionCases = completed.filter((result) => result.actionExpected || result.actionEvaluated)
+  const latencies = completed.map((result) => result.latencyMs).filter(Number.isFinite).sort((a, b) => a - b)
+  const usage = completed.reduce((total, result) => addUsage(total, flattenUsage(result.tokenUsage)), emptyUsage())
+  const categories = Object.fromEntries([...new Set(completed.map((result) => result.category))].sort().map((category) => {
+    const items = completed.filter((result) => result.category === category)
+    return [category, { total: items.length, passed: items.filter((result) => result.passed).length }]
+  }))
+  return {
+    variant,
+    total: completed.length,
+    passed: passed.length,
+    passRate: ratio(passed.length, completed.length),
+    categories,
+    decision: metric(decisionCases, (result) => !result.issues.some((issue) => issue.startsWith('decision type:'))),
+    action: metric(actionCases, (result) => !result.issues.some((issue) => issue.startsWith('action ') || issue.startsWith('missing expected action') || issue.startsWith('unexpected action'))),
+    latencyMs: { p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95), samples: latencies.length },
+    tokenUsage: usage,
+    averageModelCalls: completed.length ? Number((completed.reduce((sum, result) => sum + (result.modelCalls ?? 0), 0) / completed.length).toFixed(2)) : null,
   }
 }
 
@@ -28,6 +59,20 @@ function evaluateDecisionType(expected, result, issues) {
           : 'CHAT'
   if (actual !== expected) issues.push(`decision type: expected ${expected}, got ${actual}`)
 }
+
+function emptyUsage() { return { promptTokens: 0, completionTokens: 0, totalTokens: 0, samples: 0 } }
+function addUsage(left, right) { return { promptTokens: left.promptTokens + right.promptTokens, completionTokens: left.completionTokens + right.completionTokens, totalTokens: left.totalTokens + right.totalTokens, samples: left.samples + right.samples } }
+function flattenUsage(value) {
+  if (!value || typeof value !== 'object') return emptyUsage()
+  const prompt = Number(value.prompt_tokens ?? value.input_tokens ?? value.promptTokens)
+  const completion = Number(value.completion_tokens ?? value.output_tokens ?? value.completionTokens)
+  const total = Number(value.total_tokens ?? value.totalTokens)
+  if ([prompt, completion, total].some(Number.isFinite)) return { promptTokens: prompt || 0, completionTokens: completion || 0, totalTokens: total || (prompt || 0) + (completion || 0), samples: 1 }
+  return Object.values(value).reduce((sum, item) => addUsage(sum, flattenUsage(item)), emptyUsage())
+}
+function ratio(value, total) { return total ? Number((value / total).toFixed(4)) : null }
+function metric(items, passed) { const count = items.filter(passed).length; return { total: items.length, passed: count, accuracy: ratio(count, items.length) } }
+function percentile(values, quantile) { return values.length ? values[Math.min(values.length - 1, Math.ceil(values.length * quantile) - 1)] : null }
 
 function evaluateAction(expected, actual, issues) {
   if (expected === null) { if (actual) issues.push(`unexpected action: ${actual.type}`); return }

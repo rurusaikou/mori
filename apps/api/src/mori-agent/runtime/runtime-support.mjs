@@ -120,6 +120,8 @@ export function completeRun(logRun, runId, started, model, tokenUsage, finalResp
   const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage, ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}) }
   capabilityStage(logRun, 'agent_latency_summary', {
     phases: logRun.timings ?? {}, totalMs: meta.latency, modelCalls: logRun.modelCalls ?? 0,
+    musicKnowledgeLookupInvoked: (logRun.musicKnowledgeLookupCount ?? 0) > 0,
+    musicKnowledgeLookupCount: logRun.musicKnowledgeLookupCount ?? 0,
     unaccountedMs: Math.max(0, meta.latency - Object.values(logRun.timings ?? {}).reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0)),
     status: 'SUCCESS',
   })
