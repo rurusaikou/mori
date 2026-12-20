@@ -45,17 +45,10 @@ export function playbackFactIssue(response, state) {
  */
 export function musicFactIssue(response, state) {
   const value = String(response ?? '')
-  const allowedTitles = verifiedMusicTitles(state)
-  const introducedTitles = extractWorkTitles(value).filter((title, index, titles) => {
-    if (allowedTitles.has(normalizeTitle(title))) return false
-    // 用户提供作品名时不要求原文也使用书名号。书名号只是模型的排版方式，不是
-    // 事实来源；但回复仍必须明确归属于用户说法，避免把偶然同名或模型猜测放进白名单。
-    if (userProvidedTitle(state, title) && attributesTitleToUser(value, title)) return false
-    return true
-  })
-  if (introducedTitles.length) {
-    return { type: 'UNVERIFIED_MUSIC_ENTITY', titles: introducedTitles }
-  }
+  const evidence = musicTitleEvidence(value, state)
+  const introducedTitles = evidence.filter(item => !item.catalogOrKnowledge && !item.userMention).map(item => item.title)
+  if (introducedTitles.length) return { type: 'UNVERIFIED_MUSIC_ENTITY', titles: introducedTitles, evidence }
+
   if (hasUnverifiedPerformerClaim(value, state)) return { type: 'UNVERIFIED_PERFORMER_RELATION' }
   if (hasMusicReleaseClaim(value) && !attributesReleaseClaimToUser(value, state.userMessage)
     && !hasVerifiedReleaseEvidence(value, state)) return { type: 'UNVERIFIED_RELEASE_CLAIM' }
@@ -143,10 +136,12 @@ function verifiedMusicTitles(state) {
   return new Set(values.filter(Boolean).flatMap((value) => extractWorkTitles(String(value)).length ? extractWorkTitles(String(value)) : [String(value)]).map(normalizeTitle))
 }
 
-function attributesTitleToUser(response, title) {
-  const escaped = title.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-  const attribution = new RegExp(`(?:你提到|你说|你听说|你刚才提到|你提及|你认为)[^。！？\\n]{0,32}《${escaped}》`, 'u')
-  return attribution.test(response)
+// A mention establishes conversational identity only, not a verified claim about the work.
+export function musicTitleEvidence(response, state) {
+  const verified = verifiedMusicTitles(state)
+  return [...new Set(extractWorkTitles(response))].map(title => ({ title,
+    catalogOrKnowledge: verified.has(normalizeTitle(title)), userMention: userProvidedTitle(state, title),
+  }))
 }
 
 function userProvidedTitle(state, title) {

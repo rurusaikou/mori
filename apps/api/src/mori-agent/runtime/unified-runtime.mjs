@@ -9,7 +9,7 @@ import { agentStep } from '../shared/agent-types.mjs'
 import { capabilityObservation, capabilityStage, observabilityMode } from '../shared/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../expression/prompts.mjs'
 import {
-  stripLegacyMusicDisclaimer, isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
+  stripLegacyMusicDisclaimer, isMusicFactCorrection, musicFactIssue, musicTitleEvidence, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
   safePlaybackFallback,
 } from '../expression/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
@@ -62,9 +62,32 @@ const COMPACT_MUSIC_TOOL_PARAMETERS = {
     }, required: ['musicQuery', 'continueSelection', 'authorizationSource'], additionalProperties: false,
   },
 }
+// Model-facing contract: optional user constraints, not internal query defaults.
+const PLAY_PARAMETERS = { type: 'object', properties: {
+  title: { type: 'string' }, artist: { type: 'string' }, album: { type: 'string' }, version: { type: 'string' },
+  playlistName: { type: 'string' }, libraryOnly: { type: 'boolean' },
+  releaseFrom: { type: 'string' }, releaseTo: { type: 'string' }, latest: { type: 'boolean' },
+  excludeVersion: { type: 'string', enum: ['LIVE','STUDIO','REMASTER'] },
+  ...Object.fromEntries(['bpm','energy','danceability','valence','acousticness','instrumentalness'].map(key => [key, { type: 'number' }])),
+  excludeCurrentTrack: { type: 'boolean' }, continueSelection: { type: 'boolean' }, acceptProposal: { type: 'boolean' },
+}, additionalProperties: false }
+
+export function adaptPlayMusic(args, state) {
+  const entity = Object.fromEntries(['title','artist','album','version'].map(key => [key, args[key]?.trim() || null]))
+  const name = entity.title && !args.acceptProposal && !args.continueSelection ? 'search_music' : 'recommend_music'
+  const filters = []
+  if (args.releaseFrom || args.releaseTo) filters.push({ field: 'RELEASE_DATE', operator: 'BETWEEN', value: [args.releaseFrom ?? '0001-01-01', args.releaseTo ?? '9999-12-31'] })
+  if (args.excludeVersion) filters.push({ field: 'VERSION', operator: 'NEQ', value: args.excludeVersion })
+  const preferences = Object.fromEntries(['bpm','energy','danceability','valence','acousticness','instrumentalness'].map(key => [key, args[key] ?? null]))
+  const musicQuery = { entity, scope: { type: args.playlistName ? 'PLAYLIST' : args.libraryOnly ? 'USER_LIBRARY' : 'ALL_ACCESSIBLE', playlistId: null, playlistName: args.playlistName ?? null }, filters, preferences, sort: args.latest ? [{field:'RELEASE_DATE',direction:'DESC'}] : [], exclusions: {uris:[]}, limit: 1 }
+  const query = Object.values(entity).filter(Boolean).join(' ') || state.userMessage.trim()
+  const common = { query, excludeCurrentTrack: args.excludeCurrentTrack === true, task: null, musicQuery }
+  return { name, arguments: name === 'search_music' ? {...common, target: entity} : {...common, conditions: {target: entity, features: preferences}, continueSelection: args.continueSelection === true, authorizationSource: args.acceptProposal ? 'ACCEPTED_PROPOSAL' : 'CURRENT_TURN', musicQuery: args.acceptProposal ? null : musicQuery} }
+}
+
 // Tool 名称白名单与 JSON Schema 是两种职责。get_track_insight 的 Schema 由实际
 // Provider/Evidence 能力动态生成，因此只进入名称白名单，不再保留第二份静态 Schema。
-const KNOWN_TOOL_NAMES = new Set([...Object.keys(TOOL_PARAMETERS), 'get_track_insight'])
+const KNOWN_TOOL_NAMES = new Set([...Object.keys(TOOL_PARAMETERS), 'get_track_insight', 'play_music'])
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
@@ -109,7 +132,7 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
 
 function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }) {
   const { musicSearchMode } = validateRuntimeOptions(options)
-  const musicToolSchemaMode = options.musicToolSchemaMode === 'compact' ? 'compact' : 'legacy'
+  const musicToolSchemaMode = ['flat','compact'].includes(options.musicToolSchemaMode) ? options.musicToolSchemaMode : 'legacy'
   let safeTools = {}
   // Trace is returned for programmatic diagnosis. Capability logs already have explicit,
   // summarized stages for these nodes; mirroring every Trace step produced duplicate empty-looking
@@ -151,17 +174,18 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
       const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'get_music_context' && (tool.name !== 'playback_control' || hasCurrentTrack))
       safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
-      const toolDefinitions = tools.map((tool) => ({
+      const toolDefinitions = tools.filter(tool => musicToolSchemaMode !== 'flat' || !['search_music','recommend_music'].includes(tool.name)).map((tool) => ({
         name: tool.name,
         description: tool.description,
         parameters: COMPACT_MUSIC_TOOL_PARAMETERS[tool.name] && musicToolSchemaMode === 'compact'
           ? COMPACT_MUSIC_TOOL_PARAMETERS[tool.name]
           : tool.parameters ?? TOOL_PARAMETERS[tool.name],
       }))
+      if (musicToolSchemaMode === 'flat' && safeTools.search_music && safeTools.recommend_music) toolDefinitions.push({name:'play_music', description:'播放用户指定的歌曲或按用户要求选歌。只填写明确条件；日期用 YYYY-MM-DD。', parameters: PLAY_PARAMETERS, strict: false})
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
       const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
-      const effectiveToolPrompt = musicToolSchemaMode === 'compact'
+      const effectiveToolPrompt = musicToolSchemaMode === 'flat' ? UNIFIED_TOOL_PROMPT.replace(/- 指定唯一歌曲[^\n]*\n- 用户委托 Mori 选歌[^\n]*/u, '- 用户要求播放指定歌曲或委托选歌：play_music。').replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, '【音乐操作参数】\nplay_music 只填写用户明确指定的条件；接受待确认提议用 acceptProposal，延续范围用 continueSelection，换歌用 excludeCurrentTrack。\n\n') : musicToolSchemaMode === 'compact'
         ? UNIFIED_TOOL_PROMPT.replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, `【音乐操作参数】
 search_music 只提交 musicQuery；recommend_music 另提交 continueSelection、authorizationSource。entity 填用户指定的歌手、歌曲、专辑或版本；scope 填目录范围；filters 填硬条件；preferences 填软偏好；sort 填排序；exclusions 填明确排除的 URI；limit 通常为 1。未指定的条件使用空值或空数组，不猜测。换歌时排除当前歌曲 URI（${agentState.playbackState.currentTrack?.uri ?? agentState.currentTrack?.uri ?? '无'}）。接受有效提议使用 ACCEPTED_PROPOSAL，否则 CURRENT_TURN。延续上次范围才使用 continueSelection=true。\n\n`)
         : UNIFIED_TOOL_PROMPT
@@ -230,11 +254,10 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
       const attempts = [attemptLogData(initialAttempt, contract)]
 
-      // 只允许在尚未产生任何 Action 候选时重试。即使一个不完整响应里已经出现
-      // Tool Call，也不能再次调用模型，否则两个决策可能在断线边界被重复下发。
-      if (!contract.valid && firstResponse.toolCalls.length === 0) {
+      // Schema 拒绝发生在执行之前，可以安全重试一次；不重试不完整的动作候选。
+      if (!contract.valid && (firstResponse.toolCalls.length === 0 || contract.reason === 'INVALID_TOOL_SCHEMA')) {
         const protocolFailure = contract.reason === 'PUBLIC_PROTOCOL_OUTPUT'
-        const retryMessages = protocolFailure
+        const retryMessages = protocolFailure || contract.reason === 'INVALID_TOOL_SCHEMA'
           ? [{ ...state.messages[0], content: `${state.messages[0].content}\n\n上次输出协议无效。需要操作时只通过原生 Tool Call 提交参数，不在正文写 JSON。` }, ...state.messages.slice(1)]
           : compactRetryMessages(state.messages)
         capabilityStage(logRun, 'agent_decision_retry_started', {
@@ -273,6 +296,12 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           toolCalls: [], decisionType: 'SAFE_FALLBACK',
         }
       }
+      if (firstResponse.toolCalls[0]?.name === 'play_music') {
+        const original = firstResponse.toolCalls[0]
+        const adapted = adaptPlayMusic(original.arguments, state.agentState)
+        capabilityObservation(logRun, 'DEBUG', 'agent_tool_arguments_adapted', { original, adapted })
+        firstResponse = { ...firstResponse, toolCalls: [{ ...original, ...adapted }] }
+      }
       const decisionView = describeUnifiedDecision(firstResponse, state.agentState)
       capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
       capabilityStage(logRun, 'agent_flow_analysis', decisionView.analysis)
@@ -282,6 +311,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
       const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
       const knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
+      if (!firstResponse.toolCalls.length) capabilityObservation(logRun, 'DEBUG', 'agent_music_fact_validation', { phase: 'direct_response', evidence: musicTitleEvidence(firstResponse.content, state.agentState), issue: knowledgeIssue, checkedFallback: firstResponse.decisionType === 'SAFE_FALLBACK' })
       const groundedDirectResponse = playbackIssue ? safePlaybackFallback(playbackIssue)
         : knowledgeIssue ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability)
           : correction && !firstResponse.content.trim() ? safeMusicCorrectionResponse()
@@ -424,7 +454,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         else if (!tool) observation = { ok: false, error: '该 Tool 未在 Unified Runtime 中开放' }
         else {
           if (isMusicSideEffectTool(call.name)) {
-            const policy = validateMusicActionPolicy(call, state.agentState, { musicSearchMode })
+            const policy = validateMusicActionPolicy({ ...call, arguments: args }, state.agentState, { musicSearchMode })
             if (policy.status === 'AUTHORIZED') {
               authorizedActionId = actionCandidateId
               args = policy.parameters
@@ -630,7 +660,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + finalModelLatencyMs
       capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
         phase: 'read_only_tool_final_response', modelCall: logRun.modelCalls,
-        raw: { content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
+        raw: { providerToolArguments: response.rawToolArguments ?? null, content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
       })
       const final = normalizeResponse(response)
       // Read-only completion must never dispatch a second tool.
@@ -652,6 +682,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage) && !hasVerifiedCorrectionLookup)
       const playbackIssue = playbackFactIssue(candidate, state.agentState)
       const knowledgeIssue = correction ? null : musicFactIssue(candidate, { ...state.agentState, toolResult: state.toolResult })
+      capabilityObservation(logRun, 'DEBUG', 'agent_music_fact_validation', { phase: 'read_response', evidence: musicTitleEvidence(candidate, { ...state.agentState, toolResult: state.toolResult }), issue: knowledgeIssue, skipped: correction })
       const modelFinalResponse = correction ? safeMusicCorrectionResponse(previousAssistant)
         : playbackIssue ? safePlaybackFallback(playbackIssue)
           : knowledgeIssue ? safeMusicFactResponse(candidate, knowledgeIssue, { ...state.agentState, toolResult: state.toolResult }, options.musicKnowledgeLookup?.availability)
@@ -818,11 +849,20 @@ function validateDecisionContract(response, completion = null, definitions = [],
     if (!KNOWN_TOOL_NAMES.has(call.name)) return { valid: false, reason: 'UNKNOWN_TOOL' }
     if (!call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)) return { valid: false, reason: 'INVALID_TOOL_ARGUMENTS' }
     const definition = definitions.find((tool) => tool.name === call.name)
-    if (mode === 'compact' && definition && !matchesSchema(call.arguments, definition.parameters)) return { valid: false, reason: 'INVALID_TOOL_SCHEMA' }
+    if (mode !== 'legacy' && (!definition || !matchesSchema(call.arguments, definition.parameters))) return { valid: false, reason: 'INVALID_TOOL_SCHEMA', details: { tool: call.name, arguments: call.arguments, errors: schemaErrors(call.arguments, definition?.parameters) } }
     return { valid: true, reason: null }
   }
   if (response.decisionType === 'DIRECT_RESPONSE') return { valid: true, reason: null }
   return { valid: false, reason: 'EMPTY_DECISION' }
+}
+
+function schemaErrors(value, schema, path = '') {
+  if (!schema) return [{path, reason:'TOOL_NOT_EXPOSED'}]
+  if (matchesSchema(value, schema)) return []
+  if (schema.type === 'object' && value && typeof value === 'object' && !Array.isArray(value)) {
+    return [...(schema.required ?? []).filter(key => !Object.hasOwn(value,key)).map(key => ({path: `${path}/${key}`, reason:'REQUIRED'})), ...Object.entries(value).flatMap(([key,item]) => Object.hasOwn(schema.properties ?? {},key) ? schemaErrors(item,schema.properties[key],`${path}/${key}`) : schema.additionalProperties === false ? [{path:`${path}/${key}`,reason:'ADDITIONAL_PROPERTY'}] : [])]
+  }
+  return [{path, reason:'SCHEMA_MISMATCH', expected:schema, actualType:Array.isArray(value)?'array':value===null?'null':typeof value}]
 }
 
 // Validate the existing advertised schema, not a second set of semantic rules.
@@ -898,7 +938,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
   logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + modelLatencyMs
   capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
     phase, modelCall: logRun.modelCalls,
-    raw: { content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
+    raw: { providerToolArguments: response.rawToolArguments ?? null, content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
     stream: { chunkCount: chunks.length, receivedChars: chunks.join('').length, forwardedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0), held: holdForMusicFactCheck, holdReason: streamHoldReason },
   })
   return {
@@ -932,7 +972,7 @@ async function timedSource(load, record) {
 function attemptLogData(attempt, contract) {
   const normalized = decisionResponse(attempt.response)
   return {
-    phase: attempt.phase, valid: contract.valid, reason: contract.reason,
+    phase: attempt.phase, valid: contract.valid, reason: contract.reason, details: contract.details ?? null,
     decisionType: normalized.decisionType, contentLength: normalized.content.length,
     toolCallCount: normalized.toolCalls.length, completion: attempt.response.completion ?? null,
     tokenUsage: attempt.response.tokenUsage ?? null,

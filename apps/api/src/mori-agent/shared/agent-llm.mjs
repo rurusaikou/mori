@@ -103,7 +103,7 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
     name: call.name,
     arguments: parseArguments(call.argumentsText || '{}'),
   }))
-  return { content, toolCalls, model, tokenUsage, completion: chatCompletion(finishReason) }
+  return { content, toolCalls, model, tokenUsage, rawToolArguments: [...calls.values()].map(call => ({name: call.name, arguments: call.argumentsText})), completion: chatCompletion(finishReason) }
 }
 
 async function consumeResponsesStream(body, fallbackModel, onEvent) {
@@ -246,11 +246,11 @@ function chatMessage(message) {
 }
 
 function responsesTool(tool) {
-  return { type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: true }
+  return { type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: tool.strict !== false }
 }
 
 function chatTool(tool) {
-  return { type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters, strict: true } }
+  return { type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters, strict: tool.strict !== false } }
 }
 
 function responsesToolChoice(choice) {
@@ -275,7 +275,7 @@ function parseResponses(result, fallbackModel) {
   }))
   const status = result?.status === 'incomplete' ? 'incomplete' : result?.status === 'failed' ? 'failed' : 'completed'
   return {
-    content, toolCalls, model: result?.model || fallbackModel, tokenUsage: result?.usage ?? null,
+    content, toolCalls, rawToolArguments: (message?.tool_calls ?? []).map(call => ({name: call.function?.name, arguments: call.function?.arguments})), model: result?.model || fallbackModel, tokenUsage: result?.usage ?? null,
     completion: {
       status,
       finishReason: result?.incomplete_details?.reason ?? (status === 'completed' ? 'completed' : null),

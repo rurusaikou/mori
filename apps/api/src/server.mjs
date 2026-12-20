@@ -76,7 +76,7 @@ const musicKnowledgeLookup = createMusicKnowledgeLookup({
   providers: musicKnowledgeProviders, cache: trackInsightRepository, logInfo, logError,
 })
 const handleAgentRequest = createAgentRoutes({
-  productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', musicToolSchemaMode: process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'legacy' ? 'legacy' : 'compact', memoryRepository, memoryUserId, songUnderstandingAgent, musicKnowledgeLookup }),
+  productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', musicToolSchemaMode: process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'legacy' ? 'legacy' : process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'compact' ? 'compact' : 'flat', memoryRepository, memoryUserId, songUnderstandingAgent, musicKnowledgeLookup }),
   playgroundAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, logSource: 'debug' }),
   memoryRepository,
   memoryUserId,
