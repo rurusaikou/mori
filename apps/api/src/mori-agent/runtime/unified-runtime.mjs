@@ -52,11 +52,11 @@ const TOOL_PARAMETERS = {
 }
 const COMPACT_MUSIC_TOOL_PARAMETERS = {
   search_music: {
-    type: 'object', properties: { musicQuery: musicQuerySchema }, required: ['musicQuery'], additionalProperties: false,
+    type: 'object', properties: { musicQuery: musicQuerySchema.anyOf[0] }, required: ['musicQuery'], additionalProperties: false,
   },
   recommend_music: {
     type: 'object', properties: {
-      musicQuery: musicQuerySchema,
+      musicQuery: musicQuerySchema.anyOf[0],
       continueSelection: { type: 'boolean' },
       authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] },
     }, required: ['musicQuery', 'continueSelection', 'authorizationSource'], additionalProperties: false,
@@ -161,12 +161,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
       const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
-      const schemaExperimentInstruction = musicToolSchemaMode === 'compact'
-        ? '\n\n【精简音乐参数实验】search_music 只提交 musicQuery；recommend_music 只提交 musicQuery、continueSelection 和 authorizationSource。旧 query、target、conditions、task、excludeCurrentTrack 由 Runtime 兼容转换，不要生成。'
-        : ''
+      const effectiveToolPrompt = musicToolSchemaMode === 'compact'
+        ? UNIFIED_TOOL_PROMPT.replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, `【音乐操作参数】
+search_music 只提交 musicQuery；recommend_music 另提交 continueSelection、authorizationSource。entity 填用户指定的歌手、歌曲、专辑或版本；scope 填目录范围；filters 填硬条件；preferences 填软偏好；sort 填排序；exclusions 填明确排除的 URI；limit 通常为 1。未指定的条件使用空值或空数组，不猜测。换歌时排除当前歌曲 URI（${agentState.playbackState.currentTrack?.uri ?? agentState.currentTrack?.uri ?? '无'}）。接受有效提议使用 ACCEPTED_PROPOSAL，否则 CURRENT_TURN。延续上次范围才使用 continueSelection=true。\n\n`)
+        : UNIFIED_TOOL_PROMPT
       const timeSuffix = options.timePlacement === 'tail' ? `\n\n当前时间：${new Date().toISOString()}` : ''
       const messages = [
-        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}${schemaExperimentInstruction}${timeSuffix}` },
+        { role: 'system', content: `${built.system}\n\n${effectiveToolPrompt}${timeSuffix}` },
         ...built.messages.slice(1),
       ]
       const contextPreparationMs = Date.now() - contextStartedAt
@@ -188,7 +189,6 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         operations: { summarized: false, deduplicated: false, retractedAssistantFactsFiltered: agentState.conversationState.retractedFacts?.length > 0, budgetClippingApplied: built.observability.promptModules.some((module) => module.truncated) },
         ...(traceEnabled ? { selectedMessages: built.messages.slice(1) } : {}),
       })
-      const effectiveToolPrompt = `${UNIFIED_TOOL_PROMPT}${schemaExperimentInstruction}`
       const assembledModules = [...built.observability.promptModules, { name: 'tool_instructions', source: 'expression/prompts.mjs#UNIFIED_TOOL_PROMPT', rawChars: effectiveToolPrompt.length, injectedChars: effectiveToolPrompt.length, truncated: false, content: effectiveToolPrompt }]
       capabilityObservation(logRun, 'DEBUG', 'agent_prompt_assembled', {
         promptVersion: MORI_AGENT_PROMPT_VERSION, order: assembledModules.map((module) => module.name),
@@ -222,20 +222,21 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
 
     async agent(state) {
       const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
-      const bufferMusicFacts = shouldBufferMusicFactStream(state.agentState)
       const initialAttempt = await runUnifiedModelAttempt({
-        agentLlm, request: initialRequest, onStreamEvent, logRun, phase: 'initial', bufferText: bufferMusicFacts,
+        agentLlm, request: initialRequest, onStreamEvent, logRun, phase: 'initial',
       })
       let selectedAttempt = initialAttempt
       let firstResponse = decisionResponse(initialAttempt.response)
-      let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion)
+      let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
       const attempts = [attemptLogData(initialAttempt, contract)]
 
       // 只允许在尚未产生任何 Action 候选时重试。即使一个不完整响应里已经出现
       // Tool Call，也不能再次调用模型，否则两个决策可能在断线边界被重复下发。
       if (!contract.valid && firstResponse.toolCalls.length === 0) {
-        if (initialAttempt.chunks.length) onStreamEvent?.({ type: 'reset' })
-        const retryMessages = compactRetryMessages(state.messages)
+        const protocolFailure = contract.reason === 'PUBLIC_PROTOCOL_OUTPUT'
+        const retryMessages = protocolFailure
+          ? [{ ...state.messages[0], content: `${state.messages[0].content}\n\n上次输出协议无效。需要操作时只通过原生 Tool Call 提交参数，不在正文写 JSON。` }, ...state.messages.slice(1)]
+          : compactRetryMessages(state.messages)
         capabilityStage(logRun, 'agent_decision_retry_started', {
           reason: contract.reason, noActionCreated: true,
           initialCompletion: initialAttempt.response.completion ?? null,
@@ -245,10 +246,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         })
         const retryRequest = { ...initialRequest, messages: retryMessages }
         const retryAttempt = await runUnifiedModelAttempt({
-          agentLlm, request: retryRequest, onStreamEvent, logRun, phase: 'empty_decision_retry', bufferText: bufferMusicFacts,
+          agentLlm, request: retryRequest, onStreamEvent, logRun, phase: protocolFailure ? 'protocol_retry' : 'empty_decision_retry',
         })
         const retryResponse = decisionResponse(retryAttempt.response)
-        const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion)
+        const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
         attempts.push(attemptLogData(retryAttempt, retryContract))
         capabilityStage(logRun, 'agent_decision_retry_completed', {
           valid: retryContract.valid, decisionType: retryResponse.decisionType,
@@ -268,7 +269,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           fallback: 'DIRECT_RESPONSE_NO_ACTION', modelCalls: logRun.modelCalls,
         })
         firstResponse = {
-          content: '我这次没有整理好怎么回应。你可以再说一次吗？',
+          content: contract.reason === 'PUBLIC_PROTOCOL_OUTPUT' || attempts[0].reason === 'PUBLIC_PROTOCOL_OUTPUT' ? '刚才没能完成你的请求。' : '我这次没有整理好怎么回应。你可以再说一次吗？',
           toolCalls: [], decisionType: 'SAFE_FALLBACK',
         }
       }
@@ -549,7 +550,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
         ?? (correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant) : null)
       const immediateIssue = correction || evidenceScopedResponse ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
-      const immediateResponse = immediateIssue ? safeMusicFactResponse(immediateCandidate ?? '', immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate
+      const immediateResponse = immediateCandidate == null ? null : safePublicReply(immediateIssue ? safeMusicFactResponse(immediateCandidate, immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate)
       capabilityObservation(logRun, 'DEBUG', 'agent_response_postprocessing', {
         phase: 'tool_immediate_response', changed: immediateResponse !== immediateCandidate,
         processors: [
@@ -632,10 +633,10 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         raw: { content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
       })
       const final = normalizeResponse(response)
-      if (final.toolCalls.length) throw new Error('Agent LLM 在无工具收尾轮仍返回 Tool Call')
-      const finalIncomplete = ['incomplete', 'failed'].includes(response.completion?.status)
+      // Read-only completion must never dispatch a second tool.
+      const finalIncomplete = final.toolCalls.length > 0 || containsProtocolOutput(final.content) || ['incomplete', 'failed'].includes(response.completion?.status)
       if (finalIncomplete) capabilityStage(logRun, 'agent_unified_model_invalid', {
-        phase: 'read_only_tool_final_response', reason: `FINAL_RESPONSE_${response.completion.status.toUpperCase()}`,
+        phase: 'read_only_tool_final_response', reason: `FINAL_RESPONSE_${response.completion?.status?.toUpperCase() ?? 'INVALID'}`,
         completion: response.completion, tokenUsage: response.tokenUsage,
         actionCandidateCreated: false, fallback: 'READ_TOOL_SAFE_FALLBACK', modelCalls: logRun.modelCalls,
       })
@@ -763,7 +764,7 @@ function expandExperimentalMusicArguments(name, args, state, mode) {
     continueSelection: args.continueSelection === true,
     authorizationSource: args.authorizationSource ?? 'CURRENT_TURN',
     conditions: entity || args.musicQuery.preferences ? { target: entity ?? null, features: args.musicQuery.preferences ?? null } : null,
-    task: null, musicQuery: args.musicQuery,
+    task: null, musicQuery: args.authorizationSource === 'ACCEPTED_PROPOSAL' ? null : args.musicQuery,
   }
 }
 
@@ -803,7 +804,8 @@ function decisionResponse(response) {
   }
 }
 
-function validateDecisionContract(response, completion = null) {
+function validateDecisionContract(response, completion = null, definitions = [], mode = 'legacy') {
+  if (!response.toolCalls.length && containsProtocolOutput(response.content)) return { valid: false, reason: 'PUBLIC_PROTOCOL_OUTPUT' }
   if (completion?.status === 'failed') return { valid: false, reason: 'MODEL_FAILED' }
   if (completion?.status === 'incomplete') return { valid: false, reason: `MODEL_INCOMPLETE:${completion.finishReason ?? 'unknown'}` }
   if (response.decisionType === 'TOOL_DECISION') {
@@ -815,21 +817,45 @@ function validateDecisionContract(response, completion = null) {
     // (for example NO_CURRENT_TRACK); only names outside the Runtime contract are unknown.
     if (!KNOWN_TOOL_NAMES.has(call.name)) return { valid: false, reason: 'UNKNOWN_TOOL' }
     if (!call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)) return { valid: false, reason: 'INVALID_TOOL_ARGUMENTS' }
+    const definition = definitions.find((tool) => tool.name === call.name)
+    if (mode === 'compact' && definition && !matchesSchema(call.arguments, definition.parameters)) return { valid: false, reason: 'INVALID_TOOL_SCHEMA' }
     return { valid: true, reason: null }
   }
   if (response.decisionType === 'DIRECT_RESPONSE') return { valid: true, reason: null }
   return { valid: false, reason: 'EMPTY_DECISION' }
 }
 
-async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase, bufferText = false }) {
+// Validate the existing advertised schema, not a second set of semantic rules.
+function matchesSchema(value, schema) {
+  if (!schema) return true
+  if (schema.anyOf) return schema.anyOf.some((branch) => matchesSchema(value, branch))
+  if (schema.enum && !schema.enum.includes(value)) return false
+  if (schema.type === 'null') return value === null
+  if (schema.type === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && (schema.required ?? []).every((key) => Object.hasOwn(value, key))
+    && Object.entries(value).every(([key, item]) => Object.hasOwn(schema.properties ?? {}, key)
+      ? matchesSchema(item, schema.properties[key]) : schema.additionalProperties !== false)
+  if (schema.type === 'array') return Array.isArray(value) && value.length >= (schema.minItems ?? 0)
+    && value.length <= (schema.maxItems ?? Infinity) && value.every((item) => matchesSchema(item, schema.items))
+  if (schema.type === 'integer' || schema.type === 'number') return Number.isFinite(value)
+    && (schema.type !== 'integer' || Number.isInteger(value)) && value >= (schema.minimum ?? -Infinity) && value <= (schema.maximum ?? Infinity)
+  return typeof value === schema.type
+}
+
+// Mori's public conversation is prose, not serialized protocol. Reject the whole
+// candidate, including truncated objects, rather than stripping a suffix.
+function containsProtocolOutput(text) {
+  return /[{}]|```|<\/?(?:tool_call|function_call)\b/iu.test(String(text ?? ''))
+}
+
+async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase }) {
   logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
   const startedAt = Date.now()
   let firstDeltaAt = null
   const chunks = []
   const forwardedChunks = []
-  let pendingSentence = ''
-  let holdForMusicFactCheck = bufferText
-  let streamHoldReason = bufferText ? 'REQUEST_REQUIRES_FACT_CHECK' : null
+  const holdForMusicFactCheck = true
+  const streamHoldReason = 'PUBLIC_OUTPUT_VALIDATION'
   const requestPromptChars = promptChars(request.messages)
   const toolSchemaChars = JSON.stringify(request.tools).length
   capabilityStage(logRun, 'agent_unified_model_started', {
@@ -855,24 +881,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
           capabilityStage(logRun, 'agent_unified_first_delta', { phase, ttftMs: firstDeltaAt - startedAt })
         }
         chunks.push(event.delta)
-        if (holdForMusicFactCheck) return
-        pendingSentence += event.delta
-        let boundary
-        while ((boundary = pendingSentence.search(/[。！？!?\n]/u)) !== -1) {
-          const sentence = pendingSentence.slice(0, boundary + 1)
-          if (hasPotentialMusicFactRisk(sentence) || stripLegacyMusicDisclaimer(sentence) !== sentence.trim()) {
-            holdForMusicFactCheck = true
-            streamHoldReason = 'MODEL_OUTPUT_MUSIC_FACT_RISK'
-            break
-          }
-          forwardedChunks.push(sentence)
-          onStreamEvent({ type: 'delta', text: sentence })
-          pendingSentence = pendingSentence.slice(boundary + 1)
-        }
-        if (!holdForMusicFactCheck && hasPotentialMusicFactRisk(pendingSentence)) {
-          holdForMusicFactCheck = true
-          streamHoldReason = 'MODEL_OUTPUT_MUSIC_FACT_RISK'
-        }
+
       })
       : await agentLlm(request)
   } catch (cause) {
@@ -901,25 +910,6 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     modelLatencyMs,
     ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
   }
-}
-
-function hasPotentialMusicFactRisk(value) {
-  // “歌曲/歌手”本身不是事实 Claim，不能让普通音乐交流停止流式输出。只在出现
-  // 具体作品身份、表演归属或发行断言时暂缓，等待完整句子的 Evidence Guard。
-  return /《|演唱|演绎|唱过|发行|发售|发布|上架|上线|(?:19|20)\d{2}年|\d{1,2}月\d{1,2}日/u.test(value)
-}
-
-function shouldBufferMusicFactStream(agentState) {
-  const latest = agentState.userMessage
-  const previousAssistant = agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? ''
-  // 只缓冲明确涉及事实核对的轮次；普通陪伴和主观感受继续实时流式。
-  return isMusicFactCorrection(latest)
-    || /[?？].*(?:谁唱|哪张专辑|何时|什么时候|发行|新专辑|新歌|作品|收录)|(?:谁唱|哪张专辑|何时|什么时候|什么新歌|哪些作品).*[?？]?/u.test(latest)
-    || (extractQuotedMusicTitle(previousAssistant) && /(?:没有|不是|不对|错)/u.test(latest))
-}
-
-function extractQuotedMusicTitle(value) {
-  return /《[^》]+》/u.test(String(value ?? ''))
 }
 
 function compactRetryMessages(messages) {
@@ -1027,6 +1017,7 @@ function mergeAgentUsage(first, second) {
 
 function safePublicReply(text) {
   text = stripLegacyMusicDisclaimer(text)
+  if (containsProtocolOutput(text)) return '刚才没能完成你的请求。'
   if (['[音乐上下文快照', '【历史音乐事实】', '【当前运行环境】', '【相关记忆', '【动作执行事实】'].some((marker) => text.includes(marker))) return '刚才的回复没有整理好。我们继续聊音乐吧。'
   return text
 }

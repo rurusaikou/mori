@@ -697,7 +697,7 @@ test('unified runtime clears provisional text before tool observation and stream
   const events = []
   await runtime.execute({ ...base, userMessage: '你记得日语课吗？' }, { onStreamEvent: (event) => events.push(event) })
 
-  assert.deepEqual(events.map((event) => event.type), ['delta', 'reset', 'tool_start', 'delta'])
+  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start', 'delta'])
   assert.equal(events.at(-1).text, '记得你刚上完日语课。')
 })
 
@@ -1047,3 +1047,52 @@ for (const [userMessage, command] of [['先别让音乐响了', 'PAUSE'], ['接�
     assert.equal(result.meta.modelCalls, 1)
   })
 }
+
+
+test('protocol text is never streamed; retry retains the song context and dispatches only a native call', async () => {
+  const requests = [], events = []
+  const musicQuery = {
+    entity: { title: '纯友谊', artist: '徐佳莹', album: '声音的隐喻', version: null },
+    scope: { type: 'ALL_ACCESSIBLE', playlistId: null, playlistName: null },
+    filters: [], preferences: null, sort: [{ field: 'RELEVANCE', direction: 'DESC' }], exclusions: { uris: [] }, limit: 1,
+  }
+  const llm = async () => { throw new Error('stream expected') }
+  llm.stream = async (request, emit) => {
+    requests.push(request)
+    if (requests.length === 1) {
+      const parts = ['现在让我试试启动播放。', '\n```json\n', '{"recommend_music": {"query":"纯友谊"}}', '\n```']
+      for (const delta of parts) emit({ type: 'text_delta', delta })
+      return { content: parts.join(''), toolCalls: [], model: 'test' }
+    }
+    return { content: '', toolCalls: [{ id: 'native-search', name: 'search_music', arguments: { musicQuery } }], model: 'test' }
+  }
+  const runtime = createMoriAgent(llm, { runtime: 'unified', musicToolSchemaMode: 'compact', musicSearchMode: 'library', persona: 'Mori', logSource: 'test' })
+  const result = await runtime.execute({ ...base, currentTrack: null, playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' },
+    userMessage: '你怎么不播放呀', conversationHistory: [{ role: 'user', content: '我们一起听纯友谊吧' }, { role: 'assistant', content: '好。' }],
+  }, { onStreamEvent: event => events.push(event) })
+  assert.equal(result.success, true, result.error)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[1].messages.slice(1), requests[0].messages.slice(1))
+  assert.equal(result.action.intent, 'SEARCH')
+  assert.equal(result.action.musicQuery.entity.title, '纯友谊')
+  assert.equal(events.some(event => event.type === 'delta'), false)
+})
+
+test('repeated truncated protocol output fails closed without dispatch or visible JSON', async () => {
+  let calls = 0
+  const events = []
+  const llm = async () => { calls++; return { content: '正在播放。 {"search_music":', toolCalls: [], model: 'test', completion: { status: 'incomplete', finishReason: 'length' } } }
+  const runtime = createMoriAgent(llm, { runtime: 'unified', persona: 'Mori', logSource: 'test' })
+  const result = await runtime.execute(base, { onStreamEvent: event => events.push(event) })
+  assert.equal(calls, 2)
+  assert.equal(result.action, undefined)
+  assert.equal(result.finalResponse, '刚才没能完成你的请求。')
+  assert.deepEqual(events, [{ type: 'delta', text: result.finalResponse }])
+})
+
+test('compact native call with an invalid enum never creates an action', async () => {
+  const runtime = createMoriAgent(async () => ({ content: '', model: 'test', toolCalls: [{ id: 'bad', name: 'search_music', arguments: { musicQuery: { entity: null, scope: { type: 'INVALID', playlistId: null, playlistName: null }, filters: [], preferences: null, sort: [], exclusions: { uris: [] }, limit: 1 } } }] }), { runtime: 'unified', musicToolSchemaMode: 'compact', persona: 'Mori', logSource: 'test' })
+  const result = await runtime.execute(base)
+  assert.equal(result.action, undefined)
+  assert.equal(result.meta.modelCalls, 1)
+})
