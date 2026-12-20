@@ -353,7 +353,7 @@ export type MusicRequestAction = {
   parameters?: { query: string; excludeUris: string[]; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; task?: MusicTask; musicQuery?: MusicQuery; preferredUris?: string[] }
 }
 type PlaybackControlAction = { contractVersion?: 2; actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string; actionType?: 'PLAYBACK_CONTROL'; parameters?: { command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS' } }
-type AgentClientAction = MusicRequestAction | PlaybackControlAction
+export type AgentClientAction = MusicRequestAction | PlaybackControlAction
 type AgentRunResponse = {
   success?: boolean
   finalResponse?: string
