@@ -46,7 +46,9 @@ export function playbackFactIssue(response, state) {
 export function musicFactIssue(response, state) {
   const value = String(response ?? '')
   const evidence = musicTitleEvidence(value, state)
-  const introducedTitles = evidence.filter(item => !item.catalogOrKnowledge && !item.userMention).map(item => item.title)
+  // 用户提过作品名只证明“对话中存在这个称呼”。只有回复明确把名称归属于用户说法，
+  // 才允许自然复述；模型自行追加歌手、代表作等断言仍需要目录或知识证据。
+  const introducedTitles = evidence.filter(item => !item.catalogOrKnowledge && !item.userAttribution).map(item => item.title)
   if (introducedTitles.length) return { type: 'UNVERIFIED_MUSIC_ENTITY', titles: introducedTitles, evidence }
 
   if (hasUnverifiedPerformerClaim(value, state) && evidence.some(item => !item.catalogOrKnowledge)) return { type: 'UNVERIFIED_MUSIC_ENTITY', titles: evidence.filter(item => !item.catalogOrKnowledge).map(item => item.title), evidence }
@@ -68,7 +70,10 @@ export function safeMusicFactResponse(response, issue, state) {
   if (titles.length) return `哦，原来你说的是${titles.map((title) => `《${title}》`).join('、')}啊，我跟上了。`
   if (issue?.type === 'UNVERIFIED_RELEASE_CLAIM') return '这个消息我还不清楚。'
   if (issue?.type === 'UNVERIFIED_PERFORMER_RELATION') return '这首歌我还不太确定是谁唱的。'
-  return '这部分音乐信息我还没有可靠依据，先不凭印象补充。'
+  // Guard 只撤回错误事实，不能越权重做意图识别，也不能用 Provider
+  // 免责声明或“已播放”伪装业务结果。未核实作品只能从本轮候选中撤回。
+  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') return '我刚才说错歌名了，先收回；你接着说。'
+  return '嗯，你接着说，我在听。'
 }
 
 // Remove only the exact legacy system-generated suffix, not user messages or
@@ -140,9 +145,16 @@ function verifiedMusicTitles(state) {
 // A mention establishes conversational identity only, not a verified claim about the work.
 export function musicTitleEvidence(response, state) {
   const verified = verifiedMusicTitles(state)
-  return [...new Set(extractWorkTitles(response))].map(title => ({ title,
-    catalogOrKnowledge: verified.has(normalizeTitle(title)), userMention: userProvidedTitle(state, title),
-  }))
+  return [...new Set(extractWorkTitles(response))].map(title => {
+    const userMention = userProvidedTitle(state, title)
+    return { title, catalogOrKnowledge: verified.has(normalizeTitle(title)), userMention,
+      userAttribution: userMention && attributesTitleToUser(response, title) }
+  })
+}
+
+function attributesTitleToUser(response, title) {
+  const escaped = title.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  return new RegExp(`(?:你提到|你说|你刚才说|你指的是|原来你说的是)[^。！？\\n]{0,32}《${escaped}》`, 'u').test(response)
 }
 
 function userProvidedTitle(state, title) {

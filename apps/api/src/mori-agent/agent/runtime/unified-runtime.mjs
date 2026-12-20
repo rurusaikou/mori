@@ -199,8 +199,9 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
       const attempts = [attemptLogData(initialAttempt, contract)]
 
-      // Schema 拒绝发生在执行之前，可以安全重试一次；不重试不完整的动作候选。
-      if (!contract.valid && (firstResponse.toolCalls.length === 0 || contract.reason === 'INVALID_TOOL_SCHEMA')) {
+      // 只有完全没有 Action 候选时才允许重试。Schema 非法的 Tool Call 虽未执行，
+      // 但已经是一个动作候选；再次让模型决策可能产生第二个副作用意图，必须失败关闭。
+      if (!contract.valid && firstResponse.toolCalls.length === 0) {
         const protocolFailure = contract.reason === 'PUBLIC_PROTOCOL_OUTPUT'
         const retryMessages = protocolFailure || contract.reason === 'INVALID_TOOL_SCHEMA'
           ? [{ ...state.messages[0], content: `${state.messages[0].content}\n\n上次输出协议无效。需要操作时只通过原生 Tool Call 提交参数，不在正文写 JSON。` }, ...state.messages.slice(1)]

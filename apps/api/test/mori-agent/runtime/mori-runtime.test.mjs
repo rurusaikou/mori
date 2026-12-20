@@ -1,7 +1,7 @@
 /** 新主流程回归：Understanding LLM → Decision → optional Tool → Final Response。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createMoriAgent as createRuntimeAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
+import { createLegacyMoriAgent as createRuntimeAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
 import { CONVERSATION_UNDERSTANDING_PROMPT_VERSION, understandConversation, resolveTrackReference, validateConversationUnderstanding } from '../../../src/mori-agent/agent/state/conversation-understanding.mjs'
 import { decisionSystemPrompt } from '../../../src/mori-agent/response/generation/prompts.mjs'
 

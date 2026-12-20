@@ -1,4 +1,4 @@
-> 2026-12-20：Architecture v2.0 领域迁移进行中；当前实现与未完成事项见 `docs/ARCHITECTURE_V2_MIGRATION.md`。旧认知目录说明仅作历史参考。
+> 2026-12-20：Architecture v2.0 已按领域组织主链源码；当前架构、未完成事项和验证结果分别见根目录 `docs/02_SYSTEM_ARCHITECTURE.md`、`docs/08_ISSUES_AND_RETROSPECTIVES.md` 和 `docs/06_QUALITY_ASSURANCE.md`。
 
 # Mori API
 

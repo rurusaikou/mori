@@ -279,7 +279,7 @@ test('music evidence guard replaces a rejected reply instead of exposing interna
   }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
   const result = await runtime.execute({ ...base, userMessage: '老师要去美国和老公团聚' })
   assert.doesNotMatch(result.finalResponse, /没有可靠依据|没有核实/)
-  assert.equal(result.finalResponse, '嗯，你接着说，我在听。')
+  assert.equal(result.finalResponse, '我刚才说错歌名了，先收回；你接着说。')
   assert.doesNotMatch(result.finalResponse, /最有名的作品/)
   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
 })
@@ -429,7 +429,7 @@ test('an unsupported title in a direct listening reply preserves the task failur
   const result = await runtime.execute({ ...base, userMessage: '我还想听徐佳莹的其他歌' })
 
   assert.equal(result.action, undefined)
-  assert.match(result.finalResponse, /听歌请求仍然有效/)
+  assert.match(result.finalResponse, /先收回/)
   assert.doesNotMatch(result.finalResponse, /资料源|未核实歌曲/)
 })
 
