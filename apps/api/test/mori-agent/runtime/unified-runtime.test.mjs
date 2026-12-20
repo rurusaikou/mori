@@ -132,7 +132,7 @@ test('unified correction retracts the previous claim and does not expand with ne
     ...base, userMessage: '她没有这首歌',
     conversationHistory: [{ role: 'assistant', content: '她演唱了《不存在的歌》', playbackTrack: null, discussionTrack: null }],
   })
-  assert.match(result.finalResponse, /没有核实|没有可靠依据/)
+  assert.match(result.finalResponse, /弄错了/)
   assert.doesNotMatch(result.finalResponse, /未核实歌曲|不存在的歌/)
   assert.equal(result.conversationContext.conversationState.retractedFacts.at(-1).statement, '她演唱了《不存在的歌》')
 })
@@ -202,7 +202,7 @@ test('unified direct replies do not affirm unverified release timing or performe
 
   const release = await run('对，她明天确实会发行新专辑。', { ...base, userMessage: '徐佳莹明天就要发新专了' })
   assert.doesNotMatch(release.finalResponse, /明天|发行新专辑/)
-  assert.match(release.finalResponse, /可靠资料确认/)
+  assert.equal(release.finalResponse, '这个消息我还不清楚。')
 
   const attribution = await run('徐佳莹演唱了《人间》。', {
     ...base,
@@ -211,7 +211,7 @@ test('unified direct replies do not affirm unverified release timing or performe
     playbackState: { status: 'playing', currentTrack: { uri: 'spotify:track:known', title: '人间', artist: '王菲' } },
   })
   assert.doesNotMatch(attribution.finalResponse, /徐佳莹演唱/)
-  assert.match(attribution.finalResponse, /可靠来源|可靠依据/)
+  assert.equal(attribution.finalResponse, '这首歌我还不太确定是谁唱的。')
 })
 
 test('a user-mentioned title is not system evidence unless the reply attributes it as a claim', async () => {
@@ -272,14 +272,14 @@ test('unified direct music facts are held until checked and unsupported titles n
   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
 })
 
-test('music evidence guard removes the unsupported claim while preserving the original conversation task', async () => {
+test('music evidence guard replaces a rejected reply instead of exposing internal diagnostics', async () => {
   const runtime = createMoriAgent(async () => ({
     content: '原来是这样呀！老师能和老公团聚，听起来很开心。《未核实歌曲》是她最有名的作品。',
     toolCalls: [], model: 'unified-test', tokenUsage: null,
   }), { runtime: 'unified', persona: 'Mori Persona', logSource: 'test' })
   const result = await runtime.execute({ ...base, userMessage: '老师要去美国和老公团聚' })
-  assert.match(result.finalResponse, /没有可靠依据|没有核实/)
-  assert.match(result.finalResponse, /老师能和老公团聚/)
+  assert.doesNotMatch(result.finalResponse, /没有可靠依据|没有核实/)
+  assert.equal(result.finalResponse, '嗯，你接着说，我在听。')
   assert.doesNotMatch(result.finalResponse, /最有名的作品/)
   assert.doesNotMatch(result.finalResponse, /未核实歌曲/)
 })

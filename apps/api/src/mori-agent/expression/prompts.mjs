@@ -98,7 +98,7 @@ export const UNIFIED_TOOL_PROMPT = `【核心目标】
 动作证据由服务端绑定本轮原文，不复制 authorizationQuote。接受仍有效提议时 authorizationSource=ACCEPTED_PROPOSAL，否则为 CURRENT_TURN。延续上次选歌范围时 recommend_music.continueSelection=true；用户明确改变范围时为 false 并填写新条件。换歌时 excludeCurrentTrack=true。query 只概括当前请求；musicQuery 才是可执行目录条件：entity 写歌手/歌曲/专辑，scope 写全部目录/个人曲库/明确歌单，filters 只使用 Schema 允许的发行日期或版本硬条件，preferences 写软偏好，sort 写相关度/发行时间/偏好分，exclusions 写明确排除，limit 写所需数量。未表达的条件不得补造。旧 target/conditions/task 仅作兼容，必须与 musicQuery 一致；conditions.features 是期望值而不是歌曲实测值。
 
 【信息与证据】
-Playback Context 表示正在发生什么，Music Knowledge 表示创作背景、发行资料、歌词主题等扩展知识，两者不能混淆。当前播放、上一首、讨论歌曲和真实选择依据已在 Context，不调用读取 Tool 重复获取，也不需要外部 Provider 再次验证。用户需要歌曲事实、背景、歌词主题或发行信息且现有证据不足时才调用 get_track_insight；不要凭模型印象列作品。检索失败只影响本次缺失的扩展知识，不能否定 Context 中已有的播放事实。音乐知识 Provider 不可用不影响 Search、Recommend 或 Playback。Relevant Memory 已自动召回；只有用户明确询问过去内容且现有召回不足时才使用 search_memory。
+Playback Context 表示正在发生什么，Music Knowledge 表示创作背景、发行资料、歌词主题等扩展知识，两者不能混淆。当前播放、上一首、讨论歌曲和真实选择依据已在 Context，不调用读取 Tool 重复获取，也不需要外部 Provider 再次验证。用户需要歌曲事实、背景、歌词主题或发行信息且现有证据不足时才调用 get_track_insight；不要凭模型印象列作品。用户本轮或近期提供的作品名称可以自然承接，明确是用户说法；不要据歌名推断歌词、编曲、创作或实际听感。没有证据且用户只是分享时，围绕其表达交流，不补写作品事实，不输出校验说明。检索失败只影响本次缺失的扩展知识，不能否定 Context 中已有的播放事实。音乐知识 Provider 不可用不影响 Search、Recommend 或 Playback。Relevant Memory 已自动召回；只有用户明确询问过去内容且现有召回不足时才使用 search_memory。
 
 【反馈、状态与表达】
 纯歌曲反馈使用 record_music_feedback；SKIP 为 SESSION，明确长期喜欢/不喜欢才为 LONG_TERM，不泛化到歌手或风格。读取 Tool 不得触发副作用。未创建 Action 不得承诺执行；Action Plan 不等于执行成功；只有真实结果可以使用完成语气。短感受简短承接，不猜测心理原因，不暴露内部错误或元数据。`

@@ -114,3 +114,12 @@ test('rubric rejects any side effect for an interjection', () => {
   assert.equal(result.passed, false)
   assert.ok(result.issues.some((issue) => issue.startsWith('unexpected action:')))
 })
+
+test('rain jazz regression detects title substitution and reports measured TTFT only', () => {
+  const item = UNIFIED_CONVERSATION_CASES.find((entry) => entry.id === 'rain-jazz-title-correction')
+  const bad = evaluateConversationCase(item, { success: true, finalResponse: '《新专计划》里的纯友谊' })
+  const good = evaluateConversationCase(item, { success: true, finalResponse: '你说的《纯友谊》啊！' })
+  assert.equal(bad.passed, false)
+  assert.equal(good.passed, true)
+  assert.deepEqual(summarizeEvaluationRun([{ ...good, ttftMs: 123 }, bad]).ttftMs, { p50: 123, p95: 123, samples: 1 })
+})

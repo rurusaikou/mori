@@ -9,7 +9,7 @@ import { agentStep } from '../shared/agent-types.mjs'
 import { capabilityObservation, capabilityStage, observabilityMode } from '../shared/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../expression/prompts.mjs'
 import {
-  isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
+  stripLegacyMusicDisclaimer, isMusicFactCorrection, musicFactIssue, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
   safePlaybackFallback,
 } from '../expression/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
@@ -160,12 +160,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       }))
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
-      const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability })
+      const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
       const schemaExperimentInstruction = musicToolSchemaMode === 'compact'
         ? '\n\n【精简音乐参数实验】search_music 只提交 musicQuery；recommend_music 只提交 musicQuery、continueSelection 和 authorizationSource。旧 query、target、conditions、task、excludeCurrentTrack 由 Runtime 兼容转换，不要生成。'
         : ''
+      const timeSuffix = options.timePlacement === 'tail' ? `\n\n当前时间：${new Date().toISOString()}` : ''
       const messages = [
-        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}${schemaExperimentInstruction}` },
+        { role: 'system', content: `${built.system}\n\n${UNIFIED_TOOL_PROMPT}${schemaExperimentInstruction}${timeSuffix}` },
         ...built.messages.slice(1),
       ]
       const contextPreparationMs = Date.now() - contextStartedAt
@@ -198,7 +199,8 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       capabilityObservation(logRun, 'DEBUG', 'agent_context_budget_summary', {
         modules: assembledModules.map((module) => ({ name: module.name, chars: module.injectedChars, estimatedTokens: estimateTokens(module.injectedChars), injected: module.injectedChars > 0, truncated: module.truncated })),
         history: built.observability.history, actual: built.budget,
-        totalPromptChars: promptChars(messages), estimatedTokens: estimateTokens(promptChars(messages)),
+        totalPromptChars: promptChars(messages), toolSchemaChars: JSON.stringify(toolDefinitions).length,
+        estimatedTokens: estimateTokens(promptChars(messages) + JSON.stringify(toolDefinitions).length),
       })
       capabilityStage(logRun, 'agent_unified_context_ready', {
         messageCount: messages.length, activeTopic: agentState.conversationState.activeTopic,
@@ -829,9 +831,10 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
   let holdForMusicFactCheck = bufferText
   let streamHoldReason = bufferText ? 'REQUEST_REQUIRES_FACT_CHECK' : null
   const requestPromptChars = promptChars(request.messages)
+  const toolSchemaChars = JSON.stringify(request.tools).length
   capabilityStage(logRun, 'agent_unified_model_started', {
     phase, modelCalls: logRun.modelCalls, messageCount: request.messages.length,
-    promptChars: requestPromptChars, estimatedPromptTokens: estimateTokens(requestPromptChars),
+    promptChars: requestPromptChars, toolSchemaChars, estimatedPromptTokens: estimateTokens(requestPromptChars + toolSchemaChars),
     toolCount: request.tools.length, maxTokens: request.maxTokens,
   })
   if (logRun.observabilityMode === 'TRACE') {
@@ -857,7 +860,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
         let boundary
         while ((boundary = pendingSentence.search(/[。！？!?\n]/u)) !== -1) {
           const sentence = pendingSentence.slice(0, boundary + 1)
-          if (hasPotentialMusicFactRisk(sentence)) {
+          if (hasPotentialMusicFactRisk(sentence) || stripLegacyMusicDisclaimer(sentence) !== sentence.trim()) {
             holdForMusicFactCheck = true
             streamHoldReason = 'MODEL_OUTPUT_MUSIC_FACT_RISK'
             break
@@ -876,7 +879,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     capabilityStage(logRun, 'agent_unified_transport_failed', {
       phase, error: cause instanceof Error ? cause.message : String(cause),
       modelCalls: logRun.modelCalls, messageCount: request.messages.length,
-      promptChars: requestPromptChars, estimatedPromptTokens: estimateTokens(requestPromptChars), toolCount: request.tools.length,
+      promptChars: requestPromptChars, toolSchemaChars, estimatedPromptTokens: estimateTokens(requestPromptChars + toolSchemaChars), toolCount: request.tools.length,
       maxTokens: request.maxTokens, modelLatencyMs: Date.now() - startedAt,
       receivedTextLength: chunks.join('').length,
     })
@@ -894,7 +897,7 @@ async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun
     userVisibleStreamedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0),
     streamHeld: holdForMusicFactCheck,
     streamHoldReason,
-    requestPromptChars,
+    requestPromptChars, toolSchemaChars,
     modelLatencyMs,
     ttftMs: firstDeltaAt === null ? null : firstDeltaAt - startedAt,
   }
@@ -944,7 +947,8 @@ function attemptLogData(attempt, contract) {
     toolCallCount: normalized.toolCalls.length, completion: attempt.response.completion ?? null,
     tokenUsage: attempt.response.tokenUsage ?? null,
     promptChars: attempt.requestPromptChars,
-    estimatedPromptTokens: estimateTokens(attempt.requestPromptChars),
+    toolSchemaChars: attempt.toolSchemaChars,
+    estimatedPromptTokens: estimateTokens(attempt.requestPromptChars + attempt.toolSchemaChars),
     modelLatencyMs: attempt.modelLatencyMs, ttftMs: attempt.ttftMs,
   }
 }
@@ -1022,6 +1026,7 @@ function mergeAgentUsage(first, second) {
 }
 
 function safePublicReply(text) {
+  text = stripLegacyMusicDisclaimer(text)
   if (['[音乐上下文快照', '【历史音乐事实】', '【当前运行环境】', '【相关记忆', '【动作执行事实】'].some((marker) => text.includes(marker))) return '刚才的回复没有整理好。我们继续聊音乐吧。'
   return text
 }

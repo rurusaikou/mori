@@ -29,6 +29,7 @@ export function summarizeEvaluationRun(results, variant = 'baseline') {
   const decisionCases = completed.filter((result) => result.expectedDecisionType || result.decisionEvaluated)
   const actionCases = completed.filter((result) => result.actionExpected || result.actionEvaluated)
   const latencies = completed.map((result) => result.latencyMs).filter(Number.isFinite).sort((a, b) => a - b)
+  const ttfts = completed.map((result) => result.ttftMs).filter(Number.isFinite).sort((a, b) => a - b)
   const usage = completed.reduce((total, result) => addUsage(total, flattenUsage(result.tokenUsage)), emptyUsage())
   const categories = Object.fromEntries([...new Set(completed.map((result) => result.category))].sort().map((category) => {
     const items = completed.filter((result) => result.category === category)
@@ -43,6 +44,7 @@ export function summarizeEvaluationRun(results, variant = 'baseline') {
     decision: metric(decisionCases, (result) => !result.issues.some((issue) => issue.startsWith('decision type:'))),
     action: metric(actionCases, (result) => !result.issues.some((issue) => issue.startsWith('action ') || issue.startsWith('missing expected action') || issue.startsWith('unexpected action'))),
     latencyMs: { p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95), samples: latencies.length },
+    ttftMs: { p50: percentile(ttfts, 0.5), p95: percentile(ttfts, 0.95), samples: ttfts.length },
     tokenUsage: usage,
     averageModelCalls: completed.length ? Number((completed.reduce((sum, result) => sum + (result.modelCalls ?? 0), 0) / completed.length).toFixed(2)) : null,
   }

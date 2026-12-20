@@ -1,3 +1,4 @@
+import { recentCapabilityLogs } from '../shared/logger.mjs'
 import { createAgentLlm } from '../shared/agent-llm.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
 import { createUnifiedMoriAgent } from '../runtime/unified-runtime.mjs'
@@ -8,27 +9,32 @@ import { evaluationPersona, selectedEvaluationCases } from './experiment-variant
 const evaluationVariant = process.env.MORI_EVAL_VARIANT?.trim() || 'baseline'
 const personaMode = process.env.MORI_EVAL_PERSONA_MODE === 'compact' ? 'compact' : 'full'
 const schemaMode = process.env.MORI_EVAL_MUSIC_SCHEMA_MODE === 'compact' ? 'compact' : 'legacy'
+const timePlacement = process.env.MORI_EVAL_TIME_PLACEMENT === 'tail' ? 'tail' : 'inline'
 const fullPersona = await loadMoriPersona()
 
 const agent = createUnifiedMoriAgent(createAgentLlm(), {
   // library 模式只生成动作计划，不访问真实 Spotify；否则无法评测音乐动作。
   musicSearchMode: 'library',
   persona: evaluationPersona(fullPersona, personaMode),
-  musicToolSchemaMode: schemaMode,
-  logSource: 'debug',
+  musicToolSchemaMode: schemaMode, timePlacement,
+  logSource: 'debug', observabilityMode: 'TRACE',
 })
 
 const results = []
 const evaluationCases = selectedEvaluationCases(UNIFIED_CONVERSATION_CASES)
-console.log(JSON.stringify({ type: 'evaluation_configuration', variant: evaluationVariant, personaMode, schemaMode, caseCount: evaluationCases.length, model: process.env.MORI_LLM_MODEL ?? null }))
+console.log(JSON.stringify({ type: 'evaluation_configuration', variant: evaluationVariant, personaMode, schemaMode, timePlacement, caseCount: evaluationCases.length, model: process.env.MORI_LLM_MODEL ?? null }))
 for (const testCase of evaluationCases) {
-  const result = await agent.execute(testCase.input)
+  const result = await agent.execute(testCase.input, { onStreamEvent: () => {} })
   if (!result.success && /fetch failed|ECONNREFUSED|ENOTFOUND/u.test(result.error ?? '')) {
     console.error(`Unified conversation evaluation aborted: model endpoint unavailable (${result.error})`)
     process.exitCode = 2
     break
   }
+  const entries = recentCapabilityLogs().filter((entry) => entry.runId === result.meta?.runId)
   const evaluation = evaluateConversationCase(testCase, result)
+  evaluation.modelOutputs = entries.filter((entry) => entry.stage === 'agent_model_raw_output').map((entry) => ({ phase: entry.phase, content: entry.raw?.content, toolCalls: entry.raw?.toolCalls }))
+  evaluation.ttftMs = entries.find((entry) => entry.stage === 'agent_unified_first_delta')?.ttftMs ?? null
+  evaluation.postprocessing = entries.filter((entry) => entry.stage === 'agent_response_postprocessing').map((entry) => ({ phase: entry.phase, processors: entry.processors }))
   results.push(evaluation)
   console.log(JSON.stringify({ ...evaluation, model: result.meta?.model, modelCalls: result.meta?.modelCalls ?? null, latencyMs: result.meta?.latency }))
 }

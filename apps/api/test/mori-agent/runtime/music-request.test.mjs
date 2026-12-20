@@ -106,3 +106,38 @@ test('grounding accepts an attributed work name supplied by the user without boo
   assert.equal(musicFactIssue('《百年好合》是她演唱的作品。', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
   assert.equal(musicFactIssue('你说的《百年好合加长版》可以。', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
 })
+
+test('user-provided album and track names remain attributed without allowing invented titles', async () => {
+  const { musicFactIssue } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const state = createAgentState({ userMessage: '新专辑声音的隐喻里面的纯友谊', currentTrack: track })
+  assert.equal(musicFactIssue('你说的《声音的隐喻》里的《纯友谊》啊！', state), null)
+  assert.equal(musicFactIssue('你说的《新专计划》里的《纯友谊》啊！', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
+})
+
+
+test('multi-turn user titles survive a rejected response without speculative fragments or diagnostics', async () => {
+  const { musicFactIssue, safeMusicFactResponse, stripLegacyMusicDisclaimer } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const state = createAgentState({ userMessage: '徐佳莹 新专辑声音的隐喻', conversationHistory: [
+    { role: 'user', content: '新专辑声音的隐喻里面的纯友谊' },
+    { role: 'assistant', content: '《虚构作品》' },
+  ] })
+  assert.equal(musicFactIssue('你说的《纯友谊》啊！', state), null)
+  assert.equal(musicFactIssue('你说的《虚构作品》啊！', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
+  const raw = '懂了，原来是《声音的隐喻》里的《纯友谊》呀！这歌的名字听着就很有戏，歌词讲的是暧昧。'
+  const final = safeMusicFactResponse(raw, musicFactIssue(raw, state), state)
+  assert.match(final, /声音的隐喻.*纯友谊/)
+  assert.doesNotMatch(final, /暧昧|歌词|可靠依据/)
+  assert.equal(musicFactIssue(final, state), null)
+  assert.equal(stripLegacyMusicDisclaimer('继续聊。刚才涉及的具体作品没有可靠依据，我先不把它当成事实。'), '继续聊。')
+})
+
+test('legacy guard suffix is excluded from model history without changing stored user text', () => {
+  const suffix = '刚才涉及的具体作品没有可靠依据，我先不把它当成事实。'
+  const state = createAgentState({ userMessage: '继续聊', conversationHistory: [
+    { role: 'user', content: suffix }, { role: 'assistant', content: `好。${suffix}` },
+  ] })
+  const context = buildMoriContext({ persona: 'Mori', state, relevantMemory: { matches: [] } })
+  assert.equal(context.messages.find(m => m.role === 'assistant').content, '好。')
+  assert.equal(context.messages.find(m => m.role === 'user').content, suffix)
+  assert.equal(state.conversationHistory[1].content, `好。${suffix}`)
+})
