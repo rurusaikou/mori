@@ -1,4 +1,4 @@
-import { normalizeRecommendationEvidence } from '../mori-agent/shared/music-request.mjs'
+import { normalizeRecommendationEvidence } from '../mori-agent/music/catalog/music-request.mjs'
 /** API terminal result contract: correlate to the token-bound plan and validate observed facts, never infer playback from HTTP completion. */
 const OUTCOMES = new Set(['SUCCESS', 'NO_MATCH', 'EXECUTION_FAILED', 'TIMEOUT', 'CANCELLED'])
 const FAILURE_STAGES = new Set(['AUTHORIZATION', 'LIBRARY_ACCESS', 'CATALOG_SEARCH', 'TRACK_SELECTION', 'PLAYBACK_REQUEST', 'PLAYBACK_CONFIRMATION'])

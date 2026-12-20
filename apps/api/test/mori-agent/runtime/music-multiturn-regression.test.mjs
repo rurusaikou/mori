@@ -7,11 +7,11 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateMusicActionPolicy } from '../../../src/mori-agent/runtime/action-policy.mjs'
-import { createAgentState } from '../../../src/mori-agent/perception/state.mjs'
-import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
-import { recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
-import { musicFactIssue, safeMusicFactResponse } from '../../../src/mori-agent/expression/response-quality.mjs'
+import { validateMusicActionPolicy } from '../../../src/mori-agent/agent/policy/action-policy.mjs'
+import { createAgentState } from '../../../src/mori-agent/agent/state/state.mjs'
+import { buildMoriContext } from '../../../src/mori-agent/agent/context/context-builder.mjs'
+import { recordFeedback, recommendationSignals } from '../../../src/mori-agent/music/catalog/music-request.mjs'
+import { musicFactIssue, safeMusicFactResponse } from '../../../src/mori-agent/response/validation/response-quality.mjs'
 import { completedActionResponse, failedActionResponse } from '../../../../extension/src/companion/action-response.mjs'
 
 const first = { uri: 'spotify:track:3AIvgFB3YTo349ZlcfOnOo', title: '言不由衷', artist: '徐佳瑩' }

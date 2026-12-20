@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { consolidateTasteProfile } from '../../../../src/mori-agent/brain/memory/taste-profile.mjs'
+import { consolidateTasteProfile } from '../../../../src/mori-agent/memory/profile/taste-profile.mjs'
 
 test('builds an evidence-backed taste dimension from multiple Music Facts', () => {
   const profile = consolidateTasteProfile([

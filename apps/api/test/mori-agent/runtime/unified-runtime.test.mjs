@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createMoriAgent } from '../../../src/mori-agent/runtime/index.mjs'
-import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
-import { DEFAULT_CONTEXT_BUDGET } from '../../../src/mori-agent/context/context-budget.mjs'
-import { recentCapabilityLogs } from '../../../src/mori-agent/shared/logger.mjs'
-import { createAgentState } from '../../../src/mori-agent/perception/state.mjs'
+import { createMoriAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
+import { buildMoriContext } from '../../../src/mori-agent/agent/context/context-builder.mjs'
+import { DEFAULT_CONTEXT_BUDGET } from '../../../src/mori-agent/agent/context/context-budget.mjs'
+import { recentCapabilityLogs } from '../../../src/mori-agent/infrastructure/logger.mjs'
+import { createAgentState } from '../../../src/mori-agent/agent/state/state.mjs'
 
 const base = {
   userMessage: '最近我很喜欢这首歌',

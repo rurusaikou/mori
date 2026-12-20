@@ -9,13 +9,13 @@ import { syncListeningTransition } from '../companion/memory-client'
 import type { RuntimeRequest, RuntimeResponse, TabMessage } from '../shared/messages'
 import { broadcastTabMessage } from '../shared/tab-messaging'
 import { extensionStorage } from '../storage/extension-storage'
-import { MusicController } from './music-controller'
-import { analyzeMusicPreference, getMusicPreferenceState } from './music-preference-service'
+import { MusicController } from '../music/playback/music-controller'
+import { analyzeMusicPreference, getMusicPreferenceState } from '../music/recommendation/music-preference-service'
 import { PresenceController } from './presence-controller'
 import { logError, logInfo } from './logger'
-import { matchesMusicTarget, normalizeMusicSearchText } from './music-search-ranking.mjs'
-import { eligibleTracks, resolveSearchCandidates, rankRecommendations } from './music-recommendation-ranking.mjs'
-import { executeMusicQuery } from './music-query-executor.mjs'
+import { matchesMusicTarget, normalizeMusicSearchText } from '../music/catalog/music-search-ranking.mjs'
+import { eligibleTracks, resolveSearchCandidates, rankRecommendations } from '../music/recommendation/music-recommendation-ranking.mjs'
+import { executeMusicQuery } from '../music/catalog/music-query-executor.mjs'
 
 const music = new MusicController()
 const presence = new PresenceController()

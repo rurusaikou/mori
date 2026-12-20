@@ -1,7 +1,7 @@
 /** 验证 Capability 阶段日志对开发者可读，避免退回纯 JSON 串。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { formatCapabilityLogLine, observabilityMode, sanitizeLogData } from '../../../src/mori-agent/shared/logger.mjs'
+import { formatCapabilityLogLine, observabilityMode, sanitizeLogData } from '../../../src/mori-agent/infrastructure/logger.mjs'
 
 test('observability defaults to NORMAL and log sanitization removes credentials only', () => {
   assert.equal(observabilityMode(), 'NORMAL')

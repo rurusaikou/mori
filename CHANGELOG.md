@@ -1,3 +1,5 @@
+> 2026-12-20：Architecture v2.0 领域迁移进行中；当前实现与未完成事项见 `docs/ARCHITECTURE_V2_MIGRATION.md`。旧认知目录说明仅作历史参考。
+
 # Changelog
 
 ## 2026-12-02 — Unified v1.4 regression fixes (cumulative patch)
@@ -122,3 +124,13 @@
 - Phase 2: add correlated action identities, terminal business outcomes and real playback observations; reject stale, duplicate or mismatched callbacks; require coordinated API + Extension upgrade.
 - Phase 3: structured catalog search, general Han text normalization, measured-feature/library ranking, track-specific feedback, recommendation evidence in subsequent context, and gated public output. Library session cache v5 adds album names.
 - Verification: standalone policy, action contract, catalog ranking and context tests executed; full graph/runtime and PostgreSQL tests require missing project dependencies; live Spotify/model acceptance has not been performed. The ignored `docs/*` files were not in the supplied archive; do not mark their synchronization as complete.
+
+### Architecture v2.0 — 第二批迁移（未完成最终验收）
+
+拆分 Agent 决策协议、Tool Schema 和回复交付；音乐操作归入领域模块；抽取归档记录契约并修复数据库 schema 路径；读取回复增加有限恢复；修复 Responses transport 解析错误。新增领域契约回归测试。详细进度和未验证事项见 docs/ARCHITECTURE_V2_MIGRATION.md。
+
+### Architecture v2.0 — 归档(7)累计迁移（未最终验收）
+- Extension 音乐业务按 catalog/recommendation/playback 归类；保留客户端执行契约。
+- 模型调用观测及通用执行器归入基础设施；增加领域依赖回归。
+- 知识证据按外部实体 ID 隔离，背景关联要求明确 sitelink。
+- 实际测试 205 pass / 4 fail / 3 TODO；遗留与阻塞见迁移记录。

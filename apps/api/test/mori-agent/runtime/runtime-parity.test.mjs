@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createLegacyMoriAgent, createMoriAgent, createMoriGraphAgent } from '../../../src/mori-agent/runtime/index.mjs'
+import { createLegacyMoriAgent, createMoriAgent, createMoriGraphAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
 
 const base = {
   userMessage: '你好',

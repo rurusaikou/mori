@@ -5,8 +5,8 @@
  */
 import { json, readRequestJson } from '../http.mjs'
 import { logExtensionEntry } from '../logging.mjs'
-import { MORI_AGENT_PROMPT_VERSION } from '../mori-agent/expression/prompts.mjs'
-import { capabilityStage } from '../mori-agent/shared/logger.mjs'
+import { MORI_AGENT_PROMPT_VERSION } from '../mori-agent/response/generation/prompts.mjs'
+import { capabilityStage } from '../mori-agent/infrastructure/logger.mjs'
 
 export async function handleLogsRoute(request, response) {
   try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { executeMusicQuery, planMusicQuery } from '../../../../extension/src/background/music-query-executor.mjs'
+import { executeMusicQuery, planMusicQuery } from '../../../../extension/src/music/catalog/music-query-executor.mjs'
 
 const tracks = [
   { uri: 'old', title: '旧歌', artist: '歌手甲', releaseDate: '2021-05-01', isPlayable: true },

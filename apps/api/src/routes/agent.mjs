@@ -1,3 +1,4 @@
+import { conversationRecord } from '../mori-agent/memory/archive/conversation-record.mjs'
 /**
  * 作用：统一承载正式 Agent API 与仅开发环境开放的 Playground 页面/API。
  * 输入：POST /agent/run、POST /agent/playground/run 或 GET /agent-playground 资源请求。
@@ -7,7 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { json, readRequestJson } from '../http.mjs'
-import { capabilityStage } from '../mori-agent/shared/logger.mjs'
+import { capabilityStage } from '../mori-agent/infrastructure/logger.mjs'
 import { classifyActionResult, validateActionResult } from './action-result-contract.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
@@ -222,13 +223,6 @@ function pruneExpiredActionResults(values) {
       capabilityStage({ runId: value.runId, capability: 'conversation_agent', promptVersion: value.promptVersion, model: value.model, requestId: value.requestId, exchangeId: value.exchangeId }, 'agent_action_expired', { actionId: value.action.actionId, lifecycle: 'EXPIRED', reason: 'result_token_expired_without_terminal_result' })
     }
   }
-}
-
-function conversationRecord(input, userId, exchangeId, role, status, createdAt) {
-  const track = input.currentTrack
-    ? { uri: input.currentTrack.uri ?? `local:${input.currentTrack.artist}:${input.currentTrack.title}`, title: input.currentTrack.title, artist: input.currentTrack.artist }
-    : null
-  return { userId, exchangeId, role, status, content: input.userMessage, track, timeZone: input.timeZone ?? 'UTC', createdAt }
 }
 
 function dispatchedAction(action) {

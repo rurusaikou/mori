@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { exactSearchMatches, rankTextMatches } from '../../../../extension/src/background/music-search-ranking.mjs'
+import { exactSearchMatches, rankTextMatches } from '../../../../extension/src/music/catalog/music-search-ranking.mjs'
 
 const tracks = [
   { uri: 'spotify:track:wrong', title: '最初的記憶', artist: '徐佳莹' },

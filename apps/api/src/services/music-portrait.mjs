@@ -3,7 +3,7 @@
  * 输入：MusicPreferenceProfile、服务端 LLM 配置；不接收歌曲列表或用户身份。
  * 输出：符合 JSON Schema 的 MusicProfileInsight；未配置或生成失败时返回 null。
  */
-import { createCapabilityLlm, isLlmConfigured } from '../mori-agent/shared/llm.mjs'
+import { createCapabilityLlm, isLlmConfigured } from '../mori-agent/infrastructure/llm.mjs'
 
 const MUSIC_INSIGHT_SCHEMA = {
   type: 'object',

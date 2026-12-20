@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { composeRelevantMemory } from '../../../../src/mori-agent/brain/memory/recall-composer.mjs'
+import { composeRelevantMemory } from '../../../../src/mori-agent/memory/retrieval/recall-composer.mjs'
 
 test('prioritizes exact track memories while preserving Fact and Moment diversity', () => {
   const result = composeRelevantMemory([

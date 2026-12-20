@@ -11,11 +11,12 @@
     "build": "node scripts/build-extension.mjs && node scripts/build-playback-host.mjs",
     "build:extension": "node scripts/build-extension.mjs",
     "build:host": "node scripts/build-playback-host.mjs",
-    "test:api": "npm run test:api:legacy && npm run test:api:graph",
-    "test:api:legacy": "MORI_AGENT_RUNTIME=legacy node --test apps/api/test",
-    "test:api:graph": "MORI_AGENT_RUNTIME=graph node --test apps/api/test",
+    "test:api": "npm run test:api:unified && npm run test:api:legacy && npm run test:api:graph",
+    "test:api:legacy": "MORI_AGENT_RUNTIME=legacy node --test $(find apps/api/test -name \"*.test.mjs\")",
+    "test:api:graph": "MORI_AGENT_RUNTIME=graph node --test $(find apps/api/test -name \"*.test.mjs\")",
     "eval:unified": "node --env-file-if-exists=.env.local apps/api/src/mori-agent/evaluation/run-unified-evaluation.mjs",
-    "check": "tsc --noEmit && node scripts/build-extension.mjs && node scripts/build-playback-host.mjs"
+    "check": "tsc --noEmit && node scripts/build-extension.mjs && node scripts/build-playback-host.mjs",
+    "test:api:unified": "MORI_AGENT_RUNTIME=unified node --test $(find apps/api/test -name \"*.test.mjs\")"
   },
   "dependencies": {
     "@langchain/core": "^1.4.1",

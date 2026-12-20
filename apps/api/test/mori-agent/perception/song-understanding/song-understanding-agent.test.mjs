@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSongUnderstandingAgent } from '../../../../src/mori-agent/perception/song-understanding/song-understanding-agent.mjs'
-import { createTrackInsightRepository } from '../../../../src/mori-agent/perception/song-understanding/insight-repository.mjs'
-import { createMusicKnowledgeProviders, createSongEvidenceProviders } from '../../../../src/mori-agent/perception/song-understanding/providers.mjs'
-import { validateSongInsight } from '../../../../src/mori-agent/perception/song-understanding/song-understanding.types.mjs'
+import { createSongUnderstandingAgent } from '../../../../src/mori-agent/music/knowledge/song-understanding-agent.mjs'
+import { createTrackInsightRepository } from '../../../../src/mori-agent/music/knowledge/insight-repository.mjs'
+import { createMusicKnowledgeProviders, createSongEvidenceProviders } from '../../../../src/mori-agent/music/providers/providers.mjs'
+import { validateSongInsight } from '../../../../src/mori-agent/music/knowledge/song-understanding.types.mjs'
 
 const layer = (extra = {}) => ({ available: false, summary: '', confidence: 0, sources: [], ...extra })
 const completeInsight = {

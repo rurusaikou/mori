@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateMusicActionPolicy, rejectedMusicActionResponse } from '../../../src/mori-agent/runtime/action-policy.mjs'
+import { validateMusicActionPolicy, rejectedMusicActionResponse } from '../../../src/mori-agent/agent/policy/action-policy.mjs'
 
 const state = { userMessage: '换到刚才那首', currentTrack: { uri: 'spotify:track:a' }, playbackState: { status: 'playing', availability: 'ready', currentTrack: { uri: 'spotify:track:a' } } }
 const control = (command, authorizationQuote = state.userMessage) => ({ name: 'playback_control', arguments: { command, authorizationQuote } })

@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeConditions, normalizeMusicQuery, normalizeMusicTask, normalizeTarget, recordFeedback, recommendationSignals } from '../../../src/mori-agent/shared/music-request.mjs'
-import { validateMusicActionPolicy } from '../../../src/mori-agent/runtime/action-policy.mjs'
-import { buildMoriContext } from '../../../src/mori-agent/context/context-builder.mjs'
-import { createAgentState } from '../../../src/mori-agent/perception/state.mjs'
+import { normalizeConditions, normalizeMusicQuery, normalizeMusicTask, normalizeTarget, recordFeedback, recommendationSignals } from '../../../src/mori-agent/music/catalog/music-request.mjs'
+import { validateMusicActionPolicy } from '../../../src/mori-agent/agent/policy/action-policy.mjs'
+import { buildMoriContext } from '../../../src/mori-agent/agent/context/context-builder.mjs'
+import { createAgentState } from '../../../src/mori-agent/agent/state/state.mjs'
 const track = { uri:'a', title:'歌曲甲', artist:'歌手甲' }
 const other = { uri:'b', title:'歌曲乙', artist:'歌手乙' }
 test('validates structured targets and feature ranges without semantic matching rules',()=>{
@@ -82,7 +82,7 @@ test('late playback observation and persisted selection remain separate from the
 })
 
 test('an unverified work cannot leave dependent musical descriptions in the final reply', async () => {
-  const { musicFactIssue, safeMusicFactResponse } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const { musicFactIssue, safeMusicFactResponse } = await import('../../../src/mori-agent/response/validation/response-quality.mjs')
   const state = createAgentState({ userMessage: '什么歌', currentTrack: track })
   const response = '给你换成《未核实歌曲》。这首歌的乐器和旋律很轻快。'
   const issue = musicFactIssue(response, state)
@@ -91,7 +91,7 @@ test('an unverified work cannot leave dependent musical descriptions in the fina
 })
 
 test('grounding distinguishes a release question and an attributed user premise from an asserted release fact', async () => {
-  const { musicFactIssue } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const { musicFactIssue } = await import('../../../src/mori-agent/response/validation/response-quality.mjs')
   const state = createAgentState({ userMessage: '她最近发新歌了', currentTrack: track })
   assert.equal(musicFactIssue('最近她发过什么新歌呀？', state), null)
   assert.equal(musicFactIssue('听你说她最近发新歌了，你想现在听听看吗？', state), null)
@@ -99,7 +99,7 @@ test('grounding distinguishes a release question and an attributed user premise 
 })
 
 test('grounding accepts an attributed work name supplied by the user without book-title marks', async () => {
-  const { musicFactIssue } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const { musicFactIssue } = await import('../../../src/mori-agent/response/validation/response-quality.mjs')
   const state = createAgentState({ userMessage: '百年好合可以吗', currentTrack: track })
 
   assert.equal(musicFactIssue('你说的《百年好合》可以，我们就聊这首。', state), null)
@@ -108,7 +108,7 @@ test('grounding accepts an attributed work name supplied by the user without boo
 })
 
 test('user-provided album and track names remain attributed without allowing invented titles', async () => {
-  const { musicFactIssue } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const { musicFactIssue } = await import('../../../src/mori-agent/response/validation/response-quality.mjs')
   const state = createAgentState({ userMessage: '新专辑声音的隐喻里面的纯友谊', currentTrack: track })
   assert.equal(musicFactIssue('你说的《声音的隐喻》里的《纯友谊》啊！', state), null)
   assert.equal(musicFactIssue('你说的《新专计划》里的《纯友谊》啊！', state)?.type, 'UNVERIFIED_MUSIC_ENTITY')
@@ -116,7 +116,7 @@ test('user-provided album and track names remain attributed without allowing inv
 
 
 test('multi-turn user titles survive a rejected response without speculative fragments or diagnostics', async () => {
-  const { musicFactIssue, safeMusicFactResponse, stripLegacyMusicDisclaimer } = await import('../../../src/mori-agent/expression/response-quality.mjs')
+  const { musicFactIssue, safeMusicFactResponse, stripLegacyMusicDisclaimer } = await import('../../../src/mori-agent/response/validation/response-quality.mjs')
   const state = createAgentState({ userMessage: '徐佳莹 新专辑声音的隐喻', conversationHistory: [
     { role: 'user', content: '新专辑声音的隐喻里面的纯友谊' },
     { role: 'assistant', content: '《虚构作品》' },

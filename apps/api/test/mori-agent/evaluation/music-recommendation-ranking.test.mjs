@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { exactSearchMatches, musicQueryVariants } from '../../../../extension/src/background/music-search-ranking.mjs'
-import { resolveSearchCandidates, rankRecommendations } from '../../../../extension/src/background/music-recommendation-ranking.mjs'
+import { exactSearchMatches, musicQueryVariants } from '../../../../extension/src/music/catalog/music-search-ranking.mjs'
+import { resolveSearchCandidates, rankRecommendations } from '../../../../extension/src/music/recommendation/music-recommendation-ranking.mjs'
 const tracks = [
   { uri:'a', title:'身騎白馬', artist:'徐佳瑩', album:'首張創作專輯', isrc:'TWA000000001', catalogSource:'user_library' },
   { uri:'b', title:'失落沙洲', artist:'徐佳瑩', album:'首張創作專輯', isrc:'TWA000000002', catalogSource:'user_library' },

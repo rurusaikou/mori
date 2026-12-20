@@ -1,3 +1,5 @@
+> 2026-12-20：Architecture v2.0 领域迁移进行中；当前实现与未完成事项见 `docs/ARCHITECTURE_V2_MIGRATION.md`。旧认知目录说明仅作历史参考。
+
 # Mori API
 
 Mori 的服务端边界。当前包含音乐特征代理、画像生成、正式 Agent API、隔离 Capability、可选 PostgreSQL/pgvector Memory 和开发调试页面；第三方密钥始终留在 Extension 之外。它仍是本地开发服务：没有正式用户认证和跨设备身份体系；配置 `MORI_MEMORY_DATABASE_URL` 与服务端开发用户后会归档对话、Moment、听歌事件和 Memory，未配置时显式降级为不可用仓储。

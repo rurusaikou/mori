@@ -1,3 +1,5 @@
+> 2026-12-20：Architecture v2.0 领域迁移进行中；当前实现与未完成事项见 `docs/ARCHITECTURE_V2_MIGRATION.md`。旧认知目录说明仅作历史参考。
+
 # Mori
 
 Mori 是悬浮在浏览器中的 AI 音乐知音伙伴。Spotify 是当前 Music Provider；Mori 提供跨网页常驻角色、播放控制、歌单浏览、对话和经用户允许保存的音乐记忆。

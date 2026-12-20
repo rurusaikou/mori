@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createPostTurnMemoryProcessor } from '../../../../src/mori-agent/brain/memory/post-turn-processor.mjs'
+import { createPostTurnMemoryProcessor } from '../../../../src/mori-agent/memory/lifecycle/post-turn-processor.mjs'
 
 test('runs retrieval, Fact/Moment storage and taste refresh after a completed exchange', async () => {
   const calls = []

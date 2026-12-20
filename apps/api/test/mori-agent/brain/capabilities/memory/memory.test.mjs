@@ -1,7 +1,7 @@
 /** Memory 行为测试：覆盖长期经历、稳定偏好、命令、坏输入和临时状态边界。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createMemoryCapability } from '../../../../../src/mori-agent/brain/capabilities/memory/memory.service.mjs'
+import { createMemoryCapability } from '../../../../../src/mori-agent/memory/extraction/memory.service.mjs'
 
 const run = (output, input) => createMemoryCapability(async () => ({ data: output, model: 'test', tokenUsage: null })).execute(input)
 const fact = (overrides = {}) => ({ category: 'preference', dimension: 'arrangement', attribute: 'restrained_arrangement', content: '用户长期喜欢克制的编曲', confidence: 0.95, evidence: '我一直喜欢克制的编曲', supersedesId: null, ...overrides })

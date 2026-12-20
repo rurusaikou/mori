@@ -1,7 +1,7 @@
 /** Recommendation Tool 只生成可审计的客户端请求，不持有曲库或执行播放。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createRecommendMusicTool } from '../../../src/mori-agent/action/tools/recommend-music.mjs'
+import { createRecommendMusicTool } from '../../../src/mori-agent/agent/tools/recommend-music.mjs'
 
 test('delegates open recommendation without inventing candidates', async () => {
   const result = await createRecommendMusicTool().execute({ query: '', excludeUris: [] })

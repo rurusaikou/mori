@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAgentLlm } from '../../../src/mori-agent/shared/agent-llm.mjs'
+import { createAgentLlm } from '../../../src/mori-agent/infrastructure/agent-llm.mjs'
 
 const tool = {
   name: 'search_memory',

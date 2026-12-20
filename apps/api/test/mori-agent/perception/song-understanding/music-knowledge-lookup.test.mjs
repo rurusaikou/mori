@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createMusicKnowledgeLookup, knowledgeCacheKey, normalizeKnowledgeQuery } from '../../../../src/mori-agent/perception/song-understanding/music-knowledge-lookup.mjs'
-import { createMusicKnowledgeProviders, musicKnowledgeProviderAvailability } from '../../../../src/mori-agent/perception/song-understanding/providers.mjs'
-import { createTrackInsightRepository } from '../../../../src/mori-agent/perception/song-understanding/insight-repository.mjs'
+import { createMusicKnowledgeLookup, knowledgeCacheKey, normalizeKnowledgeQuery } from '../../../../src/mori-agent/music/knowledge/music-knowledge-lookup.mjs'
+import { createMusicKnowledgeProviders, musicKnowledgeProviderAvailability } from '../../../../src/mori-agent/music/providers/providers.mjs'
+import { createTrackInsightRepository } from '../../../../src/mori-agent/music/knowledge/insight-repository.mjs'
 
 const trackQuery = { entity: { type: 'track', name: '人间', artist: '徐佳莹' }, aspect: 'facts' }
 
@@ -50,7 +50,7 @@ test('uses Wikidata identity to admit matching Wikipedia background without trus
     },
     wikidata: {
       usage: { llmInputAllowed: true, cacheAllowed: false },
-      lookup: async () => ({ provider: 'wikidata', outcome: 'found', candidates: [{ id: 'Q2', name: '人间', performers: ['徐佳莹'], facts: [], sourceUrl: 'https://example.test/Q2' }] }),
+      lookup: async () => ({ provider: 'wikidata', outcome: 'found', candidates: [{ id: 'Q2', name: '人间', performers: ['徐佳莹'], wikipediaUrls: ['https://example.test/wiki'], facts: [], sourceUrl: 'https://example.test/Q2' }] }),
     },
   } })
   const result = await lookup({ ...trackQuery, aspect: 'background' })
@@ -137,4 +137,14 @@ test('invalidated cached facts are excluded on later reads', () => {
   cache.setKnowledge('key', { facts: [{ id: 'fact-1' }, { id: 'fact-2' }] }, 1_000)
   cache.invalidateFacts(['fact-1'])
   assert.deepEqual(cache.getKnowledge('key').facts, [{ id: 'fact-2' }])
+})
+
+test('identity-only match does not establish requested facts and emits provider diagnostics', async () => {
+  const logs = []
+  const lookup = createMusicKnowledgeLookup({ logInfo: (...args) => logs.push(args), providers: {
+    wikidata: { usage: { llmInputAllowed: true }, lookup: async () => ({ provider: 'wikidata', outcome: 'found', candidates: [{ id: 'Q2', name: '人间', performers: ['徐佳莹'], facts: [] }] }) },
+  } })
+  const result = await lookup(trackQuery)
+  assert.equal(result.requestedFact.supported, false)
+  assert.equal(logs.some(x => x[1] === 'provider_result' && x[2].matchedCount === 1), true)
 })

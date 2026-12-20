@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 const require = createRequire(import.meta.url)
 let typescript
 try { typescript = require('typescript') } catch { /* dependencies may not be installed in the offline audit */ }
-const source = fileURLToPath(new URL('../../../../extension/src/background/music-controller.ts', import.meta.url))
+const source = fileURLToPath(new URL('../../../../extension/src/music/playback/music-controller.ts', import.meta.url))
 
 function controllerHarness() {
   const snapshot = (uri = null, isPlaying = false) => ({ status: uri ? 'playing' : 'none', track: uri ? { uri, title: uri, artist: 'artist' } : null, isPlaying, availability: 'ready', previousTrack: null })
@@ -19,11 +19,11 @@ function controllerHarness() {
   let remote = snapshot()
   const storage = { setNavigationQueue: async () => {}, setPlayback: async () => {}, getPlayback: async () => null, getToken: async () => 'token', getNavigationQueue: async () => [] }
   const mockModules = {
-    '../providers/spotify/spotify-provider': { SpotifyMusicProvider: class {} },
+    '../../providers/spotify/spotify-provider': { SpotifyMusicProvider: class {} },
     '@mori/domain': { INITIAL_PLAYBACK_STATE: snapshot() },
-    '../shared/tab-messaging': { broadcastTabMessage: async () => {} },
-    '../storage/extension-storage': { extensionStorage: storage },
-    './logger': { logInfo: () => {} },
+    '../../shared/tab-messaging': { broadcastTabMessage: async () => {} },
+    '../../storage/extension-storage': { extensionStorage: storage },
+    '../../background/logger': { logInfo: () => {} },
   }
   const compiled = typescript.transpileModule(readFileSync(source, 'utf8'), { compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
