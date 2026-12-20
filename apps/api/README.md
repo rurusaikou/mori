@@ -58,6 +58,37 @@ GET  /agent/capability-logs
 
 正式 Capability Run 的每个阶段写入 `apps/api/logs/capability_YYYY-MM-DD.log`；Lab 与 Playground 手工请求写入 `capability_debug_YYYY-MM-DD.log`，自动化测试写入 `capability_test_YYYY-MM-DD.log`。三者使用相同的“本地时间 + 来源 + 级别 + 事件 + 中文说明”格式，但来源严格分开。内容保留 runId、模块、Prompt 版本、模型、延迟、Token 或错误；调试日志可能包含手工输入，但始终与用户 Memory、对话存储隔离。
 
+### Agent 日志观测模式
+
+正式 Unified Agent 支持三种观测模式，通过仓库根目录的 `.env.local` 配置。修改后必须重启 API；默认是 `NORMAL`，完整日志默认关闭。
+
+```dotenv
+# NORMAL | DEBUG | TRACE
+MORI_AGENT_OBSERVABILITY=NORMAL
+
+# TRACE 文件默认保留 3 天；设为正整数可调整
+MORI_AGENT_TRACE_RETENTION_DAYS=3
+
+# 可选：统一清理 capability 日志；未设置或非正数时不启用
+MORI_AGENT_LOG_RETENTION_DAYS=14
+```
+
+| 模式 | 记录范围 | 文件 |
+|---|---|---|
+| `NORMAL` | 请求状态、决策、Tool/Action 结果、最终回复和阶段耗时；不记录完整 Prompt、模型请求或原始模型输出 | `apps/api/logs/capability_YYYY-MM-DD.log` |
+| `DEBUG` | 在 NORMAL 基础上增加 Context 来源、检索状态、筛选/截断过程、Prompt 模块统计和上下文预算；不记录完整正文 | `apps/api/logs/capability_diagnostic_YYYY-MM-DD.log` |
+| `TRACE` | 在 DEBUG 基础上记录完整 Context、Prompt、实际模型请求、模型原始输出、流式统计和回复后处理前后差异 | `apps/api/logs/capability_trace_YYYY-MM-DD.log` |
+
+TRACE 用于受控本地排障。它可能包含用户对话、Memory、播放上下文和完整 Prompt，排查结束后应恢复 `NORMAL`，不要长期在共享或生产环境开启。API Key、Access Token、Refresh Token、Authorization Header、Cookie、密码和 Action Result Token 会在写入前递归脱敏；日志不记录模型隐藏思维过程。
+
+实时查看当天 TRACE：
+
+```bash
+tail -f apps/api/logs/capability_trace_$(date +%F).log
+```
+
+可以使用同一个 `runId` 依次检索 `agent_context_sources_collected`、`agent_context_selection_completed`、`agent_prompt_assembled`、`agent_model_request_snapshot`、`agent_model_raw_output`、Tool 相关事件、`agent_response_postprocessing`、最终结果和 `agent_latency_summary`，回溯一轮请求从输入到用户可见回复的完整路径。日志只记录真实执行过的阶段；未执行检索、检索无结果、Provider 不可用、结果被过滤和成功注入分别使用不同状态，不以模拟内容补齐事件。
+
 ## Mori Agent V0.1
 
 正式产品与调试页面复用 Agent 执行器，但使用不同 Tool 配置：
