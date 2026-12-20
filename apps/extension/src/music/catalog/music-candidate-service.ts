@@ -2,33 +2,56 @@ import type { MusicRequestAction } from '../../companion/companion-service'
 import type { ActionDiagnostics, ActionFailureStage, MusicQuery, MusicQueryResult, MusicTrack, MusicFeatures, RecommendationEvidence } from '@mori/domain'
 import type { MusicController } from '../playback/music-controller'
 import { extensionStorage } from '../../storage/extension-storage'
-import { logError } from '../../background/logger'
-import { matchesMusicTarget, normalizeMusicSearchText } from './music-search-ranking.mjs'
-import { eligibleTracks, resolveSearchCandidates, rankRecommendations } from '../recommendation/music-recommendation-ranking.mjs'
+import { logError, logInfo } from '../../background/logger'
+import { normalizeMusicSearchText } from './music-search-ranking.mjs'
+import { resolveSearchCandidates, rankRecommendations } from '../recommendation/music-recommendation-ranking.mjs'
 import { executeMusicQuery } from './music-query-executor.mjs'
 
 export function createMusicCandidateService(music: MusicController) {
 async function findMusicCandidates(request: MusicRequestAction) {
   // Source scope is part of the task contract. Do not silently widen a named playlist to the
   // whole library: that would return a plausible song while violating the user's actual task.
+  const trace = (event: string, data: Record<string, unknown>) => logInfo('conversation', event, { actionId: request.actionId ?? null, ...data })
+  const started = Date.now()
   let library: MusicTrack[]
-  try { library = await taskLibrary(request) }
+  try { library = await taskLibrary(request); trace('music_local_catalog_loaded', { trackCount: library.length, scope: request.musicQuery?.scope.type, durationMs: Date.now() - started }) }
   catch (error) {
+    logError('conversation', 'music_local_catalog_failed', error, { actionId: request.actionId ?? null })
     if (error instanceof MusicActionStageError) throw error
     throw new MusicActionStageError('LIBRARY_ACCESS', 'LIBRARY_ACCESS_FAILED', true, error)
   }
   let catalogSearched = false
   const search = async (query: string) => {
     catalogSearched = true
-    try { return await music.searchTracks(query, 50) }
-    catch (error) { throw new MusicActionStageError('CATALOG_SEARCH', 'CATALOG_SEARCH_FAILED', true, error) }
+    const start = Date.now()
+    trace('music_spotify_search_started', { query, limit: 10 })
+    try {
+      const tracks = await music.searchTracks(query, 10)
+      trace('music_spotify_search_completed', { query, trackCount: tracks.length, durationMs: Date.now() - start })
+      return tracks
+    } catch (error) {
+      const detail = error as { status?: number; endpoint?: string; retryable?: boolean }
+      logError('conversation', 'music_spotify_search_failed', error, { actionId: request.actionId ?? null, query, httpStatus: detail?.status ?? null, endpoint: detail?.endpoint ?? null, durationMs: Date.now() - start })
+      throw new MusicActionStageError('CATALOG_SEARCH', 'CATALOG_SEARCH_FAILED', detail?.retryable ?? true, error)
+    }
   }
+  const query = request.musicQuery ?? legacyQuery(request)
+  const target = query.entity
+  const hasEntity = Boolean(target && Object.values(target).some(Boolean))
+  const localOnly = query.scope.type !== 'ALL_ACCESSIBLE'
+  // Both search and recommendation use the same source selection. Evaluate all hard
+  // constraints before choosing a source, without truncating or ranking away valid tracks.
+  const candidates = await resolveSearchCandidates({
+    library, search, query: request.intent === 'SEARCH' ? request.query : '', target,
+    excluded: query.exclusions.uris, localOnly, trace,
+    open: request.intent !== 'SEARCH' && !hasEntity,
+    accept: (tracks) => executeCatalogQuery(tracks, request, false).tracks,
+  })
   if (request.intent === 'SEARCH') {
-    const localOnly = ['PLAYLIST', 'USER_LIBRARY'].includes(request.musicQuery?.scope.type ?? request.task?.source.type ?? '')
-    const candidates = await resolveSearchCandidates({ library, search: localOnly ? async () => [] : search, query: request.query, target: request.musicQuery?.entity ?? request.target, excluded: request.musicQuery?.exclusions.uris ?? request.excludeUris })
     const executed = executeCatalogQuery(candidates, request, catalogSearched)
     const selectedCandidates = executed.tracks
     const selected = selectedCandidates[0]
+    trace('music_candidate_selected', { track: selected ?? null, candidateCount: selectedCandidates.length })
     const source = selected?.catalogSource
     const evidence: RecommendationEvidence | null = selected && (source === 'user_library' || source === 'spotify_search') ? {
       method: source === 'user_library' ? 'LIBRARY_RANKING' : 'CATALOG_RANKING', source,
@@ -37,11 +60,6 @@ async function findMusicCandidates(request: MusicRequestAction) {
     } : null
     return { candidates: selectedCandidates, evidence, queryResult: executed.result, diagnostics: { candidateCount: candidates.length, matchedCount: selectedCandidates.length, retryable: false } }
   }
-  const target = request.musicQuery?.entity ?? request.conditions?.target
-  const excludedUris = request.musicQuery?.exclusions.uris ?? request.excludeUris
-  let candidates = eligibleTracks(library, excludedUris).filter((track) => matchesMusicTarget(track, target)).map((track): MusicTrack => ({ ...track, catalogSource: 'user_library' }))
-  // Only a concrete catalog entity can trigger Spotify Search. Open mood requests are ranking goals.
-  if (!candidates.length && target && !['PLAYLIST','USER_LIBRARY'].includes(request.musicQuery?.scope.type ?? request.task?.source.type ?? '')) candidates = await resolveSearchCandidates({ library: [], search, query: '', target, excluded: excludedUris })
   if (!candidates.length) {
     const executed = executeCatalogQuery([], request, catalogSearched)
     return { candidates: [], evidence: null, queryResult: executed.result, diagnostics: { candidateCount: library.length, matchedCount: 0, retryable: false } }
@@ -58,16 +76,17 @@ async function findMusicCandidates(request: MusicRequestAction) {
       Object.assign(featuresByIsrc, (await response.json()).features)
     }
   } catch (error) { logError('conversation', 'music_feature_cache_unavailable', error) }
-  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: request.conditions, excluded: request.excludeUris, preferred: request.preferredUris })
-  const executed = executeCatalogQuery(ranked.slice(0, 50).map((entry) => entry.track), request, catalogSearched)
+  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: { target, features: query.preferences }, excluded: query.exclusions.uris, preferred: request.preferredUris })
+  const executed = executeCatalogQuery(ranked.map((entry) => entry.track), request, catalogSearched)
   const selected = executed.tracks
+  trace('music_candidate_selected', { track: selected[0] ?? null, candidateCount: selected.length })
   const selectedEvidence = selected[0] ? ranked.find((entry) => entry.track.uri === selected[0].uri)?.evidence : null
   return { candidates: selected, evidence: selectedEvidence ?? null, queryResult: executed.result, diagnostics: { candidateCount: candidates.length, matchedCount: selected.length, retryable: false } }
 }
 
 async function taskLibrary(request: MusicRequestAction) {
   const scope = request.musicQuery?.scope
-  if (scope?.type !== 'PLAYLIST' && request.task?.source.type !== 'PLAYLIST') return music.getSearchableLibraryTracks()
+  if (scope?.type !== 'PLAYLIST' && request.task?.source.type !== 'PLAYLIST') return music.getSearchableLibraryTracks(scope?.type === 'USER_LIBRARY')
   const playlists = await music.getUserPlaylists()
   const requested = scope?.type === 'PLAYLIST' ? scope : request.task!.source
   const playlist = requested.playlistId

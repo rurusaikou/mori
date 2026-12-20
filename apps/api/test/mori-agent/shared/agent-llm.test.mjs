@@ -185,3 +185,30 @@ function jsonResponse(value, status = 200) {
 function sseResponse(value) {
   return new Response(value, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
 }
+
+test('local Ollama tool decisions use native complete response and preserve object arguments', async () => {
+  const requests = []
+  const llm = createAgentLlm({ env: { MORI_LLM_ENDPOINT: 'http://127.0.0.1:11434', MORI_LLM_MODEL: 'qwen3.5:4b', MORI_LLM_API_STYLE: 'chat_completions', MORI_LLM_REASONING_EFFORT: 'none' }, fetchImpl: async (url, request) => {
+    requests.push({ url, body: JSON.parse(request.body) })
+    return jsonResponse({ done: true, done_reason: 'stop', message: { content: '', tool_calls: [{ function: { name: 'play_music', arguments: { artist: '徐佳莹' } } }] }, prompt_eval_count: 42, eval_count: 10 })
+  } })
+  const request = { messages: [{ role: 'user', content: '播放徐佳莹的歌' }], tools: [{ name: 'play_music', description: '播放音乐', parameters: { type: 'object', properties: { artist: { type: 'string' } } } }], maxTokens: 500 }
+  const result = await llm.stream(request)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, 'http://127.0.0.1:11434/api/chat')
+  assert.deepEqual(requests[0].body, llm.requestSnapshot(request).body)
+  assert.equal(requests[0].body.stream, false)
+  assert.equal(requests[0].body.think, false)
+  assert.equal(requests[0].body.options.num_predict, 500)
+  assert.equal(result.toolCalls[0].name, 'play_music')
+  assert.deepEqual(result.toolCalls[0].arguments, { artist: '徐佳莹' })
+  assert.equal(result.providerProtocol.toolCallCount, 1)
+  assert.equal(result.tokenUsage.total_tokens, 52)
+})
+
+test('native Ollama does not manufacture a tool call from ordinary text', async () => {
+  const llm = createAgentLlm({ env: { MORI_LLM_ENDPOINT: 'http://localhost:11434', MORI_LLM_MODEL: 'qwen3.5:4b', MORI_LLM_API_STYLE: 'chat_completions' }, fetchImpl: async () => jsonResponse({ done: true, done_reason: 'stop', message: { content: '你好' } }) })
+  const result = await llm({ messages: [{ role: 'user', content: 'hi' }], tools: [tool] })
+  assert.equal(result.content, '你好')
+  assert.deepEqual(result.toolCalls, [])
+})

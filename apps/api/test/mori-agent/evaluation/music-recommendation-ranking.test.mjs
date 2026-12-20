@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { executeMusicQuery } from "../../../../extension/src/music/catalog/music-query-executor.mjs"
 import { exactSearchMatches, musicQueryVariants } from '../../../../extension/src/music/catalog/music-search-ranking.mjs'
 import { resolveSearchCandidates, rankRecommendations } from '../../../../extension/src/music/recommendation/music-recommendation-ranking.mjs'
 const tracks = [
@@ -49,4 +50,50 @@ test('unmeasured music has no invented audio features; positive feedback affects
   assert.equal(ranked[0].track.uri,'d')
   assert.deepEqual(ranked[0].evidence.matchedFeatures,[])
   assert.deepEqual(ranked[0].evidence.missingFeatures,['bpm'])
+})
+
+test('both entity playback paths fall back only after all hard constraints are checked', async () => {
+  const local = { ...tracks[0], releaseDate: '2009-01-01' }
+  const remote = { ...tracks[1], uri: 'remote', releaseDate: '2022-01-01' }
+  const target = { artist: '徐佳莹' }
+  const query = { entity: target, scope: { type: 'ALL_ACCESSIBLE' }, filters: [{ field: 'RELEASE_DATE', operator: 'BETWEEN', value: ['2022-01-01', '2022-12-31'] }], limit: 1 }
+  const accept = candidates => executeMusicQuery({ candidates, query, sourcesSearched: ['USER_LIBRARY'], completeness: 'UNKNOWN' }).tracks
+  for (const text of ['', '徐佳莹']) {
+    let calls = 0
+    const args = { library: [local], query: text, target, accept, search: async () => { calls++; return [remote] } }
+    assert.equal((await resolveSearchCandidates(args))[0].uri, 'remote')
+    assert.ok(calls > 0)
+    calls = 0
+    const valid = { ...remote, uri: 'local-valid' }
+    const many = Array.from({ length: 60 }, (_, i) => ({ ...local, uri: `old-${i}` }))
+    assert.equal(accept(await resolveSearchCandidates({ ...args, library: [...many, valid] }))[0].uri, 'local-valid')
+    assert.equal(calls, 0)
+    assert.equal(accept(await resolveSearchCandidates({ ...args, localOnly: true })).length, 0)
+    assert.equal(calls, 0)
+  }
+})
+
+test('open recommendation never sends conversation text to Spotify', async () => {
+  const search = async () => { throw Error('unexpected remote search') }
+  assert.equal((await resolveSearchCandidates({ library: tracks, search, query: '随便放一首', open: true })).length, tracks.length)
+  assert.deepEqual(await resolveSearchCandidates({ library: [], search, query: '随便放一首', open: true }), [])
+})
+
+test('structured Spotify queries preserve entities and stop after a valid result', async () => {
+  const target = { title: '身骑白马', artist: '徐佳莹' }
+  const variants = musicQueryVariants('', target)
+  assert.equal(variants[0], 'track:身骑白马 artist:徐佳莹')
+  assert.ok(variants.includes('track:身騎白馬 artist:徐佳瑩'))
+  const calls = []
+  const result = await resolveSearchCandidates({ library: [], query: '', target, search: async q => { calls.push(q); return [tracks[0]] } })
+  assert.equal(result[0].uri, 'a')
+  assert.equal(calls.length, 1)
+})
+
+test('provider-wide failure stops variant requests; partial failure is not a no-match', async () => {
+  let calls = 0
+  await assert.rejects(resolveSearchCandidates({ library: [], query: '徐佳莹', search: async () => { calls++; throw Object.assign(Error('rate limited'), { status: 429 }) } }), /rate limited/)
+  assert.equal(calls, 1)
+  calls = 0
+  await assert.rejects(resolveSearchCandidates({ library: [], query: '徐佳莹', search: async () => { if (++calls === 1) throw Error('network'); return [] } }), /network/)
 })

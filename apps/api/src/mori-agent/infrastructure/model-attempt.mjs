@@ -51,7 +51,7 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
   logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + modelLatencyMs
   capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
     phase, modelCall: logRun.modelCalls,
-    raw: { providerToolArguments: response.rawToolArguments ?? null, content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
+    raw: { providerProtocol: response.providerProtocol ?? null, providerToolArguments: response.rawToolArguments ?? null, content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
     stream: { chunkCount: chunks.length, receivedChars: chunks.join('').length, forwardedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0), held: holdForMusicFactCheck, holdReason: streamHoldReason },
   })
   return {

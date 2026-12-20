@@ -5,14 +5,45 @@ export function eligibleTracks(tracks, excluded = []) {
   const blocked = new Set(excluded)
   return [...new Map(tracks.filter((t) => t?.uri && t.title?.trim() && t.artist?.trim() && t.isPlayable !== false && !blocked.has(t.uri)).map((t) => [t.uri,t])).values()]
 }
-export async function resolveSearchCandidates({ library, search, query, target, excluded = [] }) {
-  const local = exactSearchMatches(eligibleTracks(library, excluded), query, target).map((t) => ({ ...t, catalogSource: 'user_library' }))
-  if (local.length) return local.slice(0, 50)
+export async function resolveSearchCandidates({ library, search, query, target, excluded = [], accept = (tracks) => tracks, localOnly = false, open = false, trace = () => {} }) {
+  const match = (tracks, source) => {
+    const eligible = eligibleTracks(tracks, excluded)
+    const matched = open ? eligible.filter((track) => matchesMusicTarget(track, target)) : exactSearchMatches(eligible, query, target)
+    return matched.map((track) => ({ ...track, catalogSource: source }))
+  }
+  const local = match(library, 'user_library')
+  const accepted = accept(local)
+  trace('music_local_catalog_matched', { inputCount: library.length, entityMatchedCount: local.length, constraintMatchedCount: accepted.length })
+  if (accepted.length || localOnly || open) {
+    trace('music_catalog_source_selected', { source: 'user_library', candidateCount: accepted.length })
+    return local
+  }
   const variants = musicQueryVariants(query, target)
-  if (!variants.length) return []
-  const remote = await Promise.allSettled(variants.map((q) => search(q)))
-  if (remote.every((r) => r.status === 'rejected')) throw remote[0].reason
-  return exactSearchMatches(eligibleTracks(remote.flatMap((r) => r.status === 'fulfilled' ? r.value : []), excluded), query, target).slice(0,50).map((t) => ({ ...t, catalogSource: 'spotify_search' }))
+  let successful = 0
+  let lastError
+  const remote = []
+  for (const q of variants) {
+    try {
+      remote.push(...await search(q))
+      successful++
+    } catch (error) {
+      lastError = error
+      // A provider-wide HTTP failure is not fixed by changing the spelling.
+      const status = error?.cause?.status ?? error?.status
+      if (status === 401 || status === 403 || status === 429 || status >= 500) throw error
+      continue
+    }
+    const matched = match(remote, 'spotify_search')
+    const valid = accept(matched)
+    if (valid.length) {
+      trace('music_catalog_source_selected', { source: 'spotify_search', candidateCount: valid.length, attemptedQueries: successful })
+      return matched
+    }
+  }
+  if (lastError) throw lastError
+  const matched = match(remote, 'spotify_search')
+  trace('music_catalog_source_selected', { source: 'spotify_search', candidateCount: accept(matched).length, attemptedQueries: successful })
+  return matched
 }
 /** Rank only observed metadata/features. Missing measurements are not filled by a model. */
 export function rankRecommendations({ candidates, library, featuresByIsrc = {}, profile = null, conditions = null, excluded = [], preferred = [] }) {

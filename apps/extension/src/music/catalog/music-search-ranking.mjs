@@ -94,9 +94,12 @@ export function rankTextMatches(tracks, query) {
 
 export function musicQueryVariants(query, target = null) {
   // Only catalog entities are sent to Spotify; mood or conversation prose belongs to ranking.
-  const entities = target ? [target.title, target.artist, target.album, target.version].filter(Boolean).join(' ') : ''
-  const text = (entities || query || '').trim()
-  return [...new Set([text, toSimplified(text), toTraditional(text)].filter(Boolean))]
+  const fields = [['track', target?.title], ['artist', target?.artist], ['album', target?.album]]
+    .filter(([, value]) => String(value ?? '').trim())
+  const plain = (target ? [target.title, target.artist, target.album, target.version].filter(Boolean).join(' ') : '').trim() || String(query ?? '').trim()
+  const variants = [value => value, toTraditional, toSimplified]
+  const structured = fields.length ? variants.map(convert => fields.map(([field, value]) => `${field}:${convert(String(value).trim())}`).join(' ')) : []
+  return [...new Set([...structured, ...variants.map(convert => convert(plain))].filter(Boolean))]
 }
 
 function editDistanceWithin(left, right, max) {

@@ -24,6 +24,14 @@ type SpotifyPlayback = {
 type SpotifyDevice = { id: string | null; is_active: boolean; is_restricted: boolean; name: string }
 type SpotifyPlaylistTrack = { uri: string; name: string; duration_ms: number; is_local?: boolean; is_playable?: boolean; restrictions?: { reason?: string }; external_ids?: { isrc?: string }; artists?: Array<{ name: string }>; album?: { name?: string; release_date?: string; images?: Array<{ url: string }> } }
 
+export class SpotifyApiError extends Error {
+  constructor(public status: number, public endpoint: string, message: string) {
+    super(message)
+    this.name = 'SpotifyApiError'
+  }
+  get retryable() { return this.status === 408 || this.status === 429 || this.status >= 500 }
+}
+
 export const LIKED_TRACKS_ID = 'mori-liked-tracks'
 
 export async function spotifyFetch<T>(path: string, init: RequestInit = {}): Promise<T | null> {
@@ -52,9 +60,7 @@ export async function spotifyFetch<T>(path: string, init: RequestInit = {}): Pro
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { error?: { message?: string } } | null
     const message = payload?.error?.message
-    if (response.status === 403) throw new Error(message || 'Spotify Premium 或播放权限不可用')
-    if (response.status === 404) throw new Error(message || 'Spotify 当前没有可控制的播放设备')
-    throw new Error(message || `Spotify 请求失败（${response.status}）`)
+    throw new SpotifyApiError(response.status, path.split('?')[0], message || `Spotify 请求失败（${response.status}）`)
   }
   const body = await response.text()
   if (!body) return null
@@ -146,7 +152,7 @@ export async function getPlaylistTracks(playlistId: string): Promise<MusicTrack[
 export async function searchTracks(query: string, limit = 10): Promise<MusicTrack[]> {
   const value = query.trim()
   if (!value) return []
-  const result = await spotifyFetch<{ tracks?: { items?: SpotifyPlaylistTrack[] } }>(`/search?q=${encodeURIComponent(value)}&type=track&limit=${Math.max(1, Math.min(limit, 20))}`)
+  const result = await spotifyFetch<{ tracks?: { items?: SpotifyPlaylistTrack[] } }>(`/search?q=${encodeURIComponent(value)}&type=track&limit=${Math.max(1, Math.min(Number.isFinite(limit) ? Math.trunc(limit) : 10, 10))}`)
   return (result?.tracks?.items ?? [])
     .filter((track) => track.uri && track.name?.trim() && track.artists?.some((artist) => artist.name?.trim()) && !track.is_local && track.is_playable !== false && !track.restrictions)
     .map((track) => ({

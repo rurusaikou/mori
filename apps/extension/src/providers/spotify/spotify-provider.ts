@@ -162,7 +162,19 @@ export class SpotifyMusicProvider implements MusicProvider {
     if (embedded) await sendToPlaybackHost('PLAYER_SET_VOLUME', { volume: 0.8 })
   }
 
-  async getSearchableLibraryTracks() {
+  async getSearchableLibraryTracks(complete = false) {
+    if (!complete) {
+      const cache = await extensionStorage.getLibraryCache()
+      const inaccessible = new Set((cache.playlists?.data ?? []).filter((playlist) => playlist.isAccessible === false).map((playlist) => playlist.id))
+      const ids = Object.keys(cache.tracks).filter((id) => !inaccessible.has(id))
+      const unique = new Map<string, MusicTrack>()
+      for (const id of ids) {
+        for (const track of cache.tracks[id]?.data ?? []) {
+          if (track.uri && track.isPlayable !== false) unique.set(track.uri, { ...track, catalogSource: 'user_library' })
+        }
+      }
+      return [...unique.values()]
+    }
     const playlists = (await this.getUserPlaylists()).filter((playlist) => playlist.isAccessible !== false)
     const unique = new Map<string, MusicTrack>()
     let cursor = 0

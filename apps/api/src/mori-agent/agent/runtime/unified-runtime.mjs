@@ -136,7 +136,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         : UNIFIED_TOOL_PROMPT
       const timeSuffix = options.timePlacement === 'tail' ? `\n\n当前时间：${new Date().toISOString()}` : ''
       const messages = [
-        { role: 'system', content: `${built.system}\n\n${effectiveToolPrompt}${timeSuffix}` },
+        { role: 'system', content: `${effectiveToolPrompt}\n\n${built.system}${timeSuffix}` },
         ...built.messages.slice(1),
       ]
       const contextPreparationMs = Date.now() - contextStartedAt
@@ -158,7 +158,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         operations: { summarized: false, deduplicated: false, retractedAssistantFactsFiltered: agentState.conversationState.retractedFacts?.length > 0, budgetClippingApplied: built.observability.promptModules.some((module) => module.truncated) },
         ...(traceEnabled ? { selectedMessages: built.messages.slice(1) } : {}),
       })
-      const assembledModules = [...built.observability.promptModules, { name: 'tool_instructions', source: 'expression/prompts.mjs#UNIFIED_TOOL_PROMPT', rawChars: effectiveToolPrompt.length, injectedChars: effectiveToolPrompt.length, truncated: false, content: effectiveToolPrompt }]
+      const assembledModules = [{ name: 'tool_instructions', source: 'expression/prompts.mjs#UNIFIED_TOOL_PROMPT', rawChars: effectiveToolPrompt.length, injectedChars: effectiveToolPrompt.length, truncated: false, content: effectiveToolPrompt }, ...built.observability.promptModules]
       capabilityObservation(logRun, 'DEBUG', 'agent_prompt_assembled', {
         promptVersion: MORI_AGENT_PROMPT_VERSION, order: assembledModules.map((module) => module.name),
         modules: assembledModules.map((module) => ({ name: module.name, source: module.source, rawChars: module.rawChars, injectedChars: module.injectedChars, truncated: module.truncated, ...(traceEnabled ? { content: module.content } : {}) })),

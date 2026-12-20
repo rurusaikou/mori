@@ -189,3 +189,7 @@ tail -f apps/api/logs/capability_$(date +%F).log
 - 隐私授权、审计日志和数据删除。
 
 Extension UI、Chrome Service Worker 和 Player Host 都不属于后端。新增后端实现时应按 `auth/`、`spotify/`、`companion/`、`memory/`、`users/`、`database/` 分类，并通过 `packages/contracts/` 暴露前后端契约。
+
+### 本地 Ollama Agent Tool Transport
+
+本地 `localhost/127.0.0.1:11434` 的自动工具决策使用 Ollama `/api/chat` 原生非流式协议，直接读取 `message.tool_calls` 对象参数。原先决策文本本来就等待公共输出校验，因此不需要 SSE 来执行工具。Structured LLM、读取工具后的收尾和远程 API 保留原协议。可设置 `MORI_AGENT_OLLAMA_NATIVE=false` 对照旧接口，或对自定义 Ollama 地址设置 `true`。该开关不改变语义决策或动作授权。TRACE 的 `agent_model_request_snapshot` 显示实际协议及请求，`agent_model_raw_output` 显示原生 tool call 数量和参数；若原生响应仍无调用，需要继续验证模型本身的工具选择能力，而不是归因于 Spotify。

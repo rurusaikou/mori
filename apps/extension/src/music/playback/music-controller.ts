@@ -135,7 +135,7 @@ export class MusicController {
 
   refreshLibrary() { return this.provider.refreshLibrary() }
 
-  getSearchableLibraryTracks() { return this.provider.getSearchableLibraryTracks() }
+  getSearchableLibraryTracks(complete = false) { return this.provider.getSearchableLibraryTracks(complete) }
 
   getPreferenceTracks() { return this.provider.getPreferenceTracks() }
 
