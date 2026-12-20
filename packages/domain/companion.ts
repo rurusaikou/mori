@@ -119,6 +119,7 @@ export type PendingMusicProposal = {
   conditions?: MusicRecommendationConditions
 }
 export type ConversationState = {
+  musicTask?: { request: string; target: Record<string, unknown>; status: 'REQUESTED' | 'UNRESOLVED' | 'ACTION_CREATED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' } | null
   activeTopic: string | null
   entities: ConversationEntity[]
   facts: ConversationFact[]

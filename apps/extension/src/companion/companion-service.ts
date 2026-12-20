@@ -106,8 +106,11 @@ export async function sendCompanionMessage(
       userVisibleReason: reply, observedAt: Date.now(),
     } } : {}),
   }
+  if (execution && agentResult.action && nextConversationState.musicTask?.status === 'ACTION_CREATED') {
+    nextConversationState.musicTask = {...nextConversationState.musicTask, status: execution.outcome === 'SUCCESS' ? 'COMPLETED' : execution.outcome === 'CANCELLED' ? 'CANCELLED' : 'FAILED'}
+  }
   if (execution && agentResult.action?.type === 'music_request' && agentResult.action.musicQuery) {
-    const previous = conversationState.activeMusicRequest && 'taskId' in conversationState.activeMusicRequest ? conversationState.activeMusicRequest : null
+    const previous = agentResult.conversationContext?.conversationState?.activeMusicRequest && 'taskId' in agentResult.conversationContext.conversationState.activeMusicRequest ? agentResult.conversationContext.conversationState.activeMusicRequest : null
     nextConversationState.activeMusicRequest = {
       taskId: previous?.taskId ?? agentResult.action.actionId ?? crypto.randomUUID(),
       intent: agentResult.action.intent,

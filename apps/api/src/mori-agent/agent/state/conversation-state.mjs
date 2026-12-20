@@ -23,6 +23,7 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     lastAssistantMessage: optionalText(value.lastAssistantMessage, 500) ?? fallback.lastAssistantMessage,
     unresolvedContext: value.unresolvedContext === null ? null : optionalText(value.unresolvedContext, 240) ?? fallback.unresolvedContext,
     lastActionResult: normalizeLastActionResult(value.lastActionResult, fallback.lastActionResult ?? null),
+    musicTask: normalizeSemanticTask(value.musicTask ?? fallback.musicTask),
     activeMusicRequest: normalizeActiveMusicRequest(value.activeMusicRequest ?? fallback.activeMusicRequest),
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
@@ -173,4 +174,9 @@ export function normalizeQueryResult(value) {
     evidence: Object.fromEntries(['matchedConditions','unmetConditions','unverifiedConditions'].map((key) => [key, Array.isArray(value.evidence[key]) ? value.evidence[key].filter((item) => typeof item === 'string').slice(0,20).map((item) => item.slice(0,200)) : []])),
     resultCount: Math.max(0, value.resultCount),
   }
+}
+
+function normalizeSemanticTask(value) {
+  if (!value || typeof value.request !== "string" || !["REQUESTED","UNRESOLVED","ACTION_CREATED","COMPLETED","FAILED","CANCELLED"].includes(value.status)) return null
+  return {request:value.request.slice(0,500), target: value.target && typeof value.target === "object" && !Array.isArray(value.target) && JSON.stringify(value.target).length < 4000 ? value.target : {}, status:value.status}
 }

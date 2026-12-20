@@ -1,3 +1,4 @@
+import { structuredDecisionRequest, decodeStructuredDecision } from '../decision/structured-decision.mjs'
 import { runUnifiedModelAttempt } from '../../infrastructure/model-attempt.mjs'
 import { safePublicReply, emitVerifiedText } from '../../response/delivery/public-response.mjs'
 import { TOOL_PARAMETERS, COMPACT_MUSIC_TOOL_PARAMETERS, PLAY_PARAMETERS, adaptPlayMusic } from '../tools/contracts.mjs'
@@ -190,13 +191,27 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
     },
 
     async agent(state) {
-      const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
-      const initialAttempt = await runUnifiedModelAttempt({
-        agentLlm, request: initialRequest, onStreamEvent, logRun, phase: 'initial',
-      })
+      const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: agentLlm.supportsStructuredDecision === true ? 900 : 500, signal }
+      const structured = agentLlm.supportsStructuredDecision === true
+      const attemptDecision = async (request, phase) => {
+        const attempt = await runUnifiedModelAttempt({ agentLlm, request: structured ? structuredDecisionRequest(request) : request, onStreamEvent, logRun, phase })
+        if (structured) {
+          attempt.response = decodeStructuredDecision(attempt.response, state.toolDefinitions)
+          capabilityStage(logRun, 'agent_semantic_decision', {decision:attempt.response.semanticDecision ?? null, error:attempt.response.decisionError ?? null})
+        }
+        return attempt
+      }
+      const initialAttempt = await attemptDecision(initialRequest, 'initial')
+
       let selectedAttempt = initialAttempt
       let firstResponse = decisionResponse(initialAttempt.response)
       let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
+      const checkDirectDecision = (response, contract) => {
+        if (!structured || !contract.valid || response.toolCalls.length) return contract
+        const issue = playbackFactIssue(response.content, state.agentState)
+        return issue ? { valid: false, reason: 'UNSUPPORTED_PLAYBACK_CLAIM' } : contract
+      }
+      contract = checkDirectDecision(firstResponse, contract)
       const attempts = [attemptLogData(initialAttempt, contract)]
 
       // 只有完全没有 Action 候选时才允许重试。Schema 非法的 Tool Call 虽未执行，
@@ -213,12 +228,10 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           retryMessageCount: retryMessages.length,
           initialPromptChars: promptChars(state.messages), retryPromptChars: promptChars(retryMessages),
         })
-        const retryRequest = { ...initialRequest, messages: retryMessages }
-        const retryAttempt = await runUnifiedModelAttempt({
-          agentLlm, request: retryRequest, onStreamEvent, logRun, phase: protocolFailure ? 'protocol_retry' : 'empty_decision_retry',
-        })
+        const retryRequest = { ...initialRequest, messages: structured ? [{...state.messages[0], content: state.messages[0].content + "\nPrevious decision rejected: " + (initialAttempt.response.decisionError ?? contract.reason) + ". Re-evaluate the latest user goal and return a valid decision."}, ...state.messages.slice(1)] : retryMessages }
+        const retryAttempt = await attemptDecision(retryRequest, 'decision_retry')
         const retryResponse = decisionResponse(retryAttempt.response)
-        const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
+        const retryContract = checkDirectDecision(retryResponse, validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode))
         attempts.push(attemptLogData(retryAttempt, retryContract))
         capabilityStage(logRun, 'agent_decision_retry_completed', {
           valid: retryContract.valid, decisionType: retryResponse.decisionType,
@@ -247,6 +260,10 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         const adapted = adaptPlayMusic(original.arguments, state.agentState)
         capabilityObservation(logRun, 'DEBUG', 'agent_tool_arguments_adapted', { original, adapted })
         firstResponse = { ...firstResponse, toolCalls: [{ ...original, ...adapted }] }
+      }
+      const semantic = selectedAttempt.response.semanticDecision
+      if (contract.valid && semantic?.goal === 'music_action') {
+        state.context = { ...state.context, conversationState: { ...state.context.conversationState, musicTask: { request: state.agentState.userMessage, target: semantic.arguments, status: semantic.route === 'execute' ? 'REQUESTED' : 'UNRESOLVED' } } }
       }
       const decisionView = describeUnifiedDecision(firstResponse, state.agentState)
       capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
@@ -296,7 +313,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         decisionType: firstResponse.decisionType,
         selectedTool: firstResponse.toolCalls[0]?.name ?? null,
         actionStatus: firstResponse.toolCalls.length ? 'DECIDED' : 'NOT_REQUESTED',
-        userTaskStatus: 'UNKNOWN',
+        userTaskStatus: !contract.valid || playbackIssue ? 'FAILED' : firstResponse.toolCalls.length ? 'PENDING' : selectedAttempt.response.semanticDecision?.route === 'clarify' ? 'UNRESOLVED' : 'NOT_APPLICABLE',
         knowledgeProviderAvailable: options.musicKnowledgeLookup?.availability?.available ?? null,
         fallbackApplied: firstResponse.decisionType === 'SAFE_FALLBACK' || Boolean(correction || playbackIssue || knowledgeIssue),
         contentLength: firstResponse.content.length,
@@ -574,7 +591,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
         context: (action || proposal || actionRejection || musicFeedback || feedbackResponse || verifiedKnowledge.length) ? {
           ...state.context,
-          conversationState: { ...nextConversationState, pendingProposal: proposal, ...(activeMusicRequest ? { activeMusicRequest } : {}), ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
+          conversationState: { ...nextConversationState, ...(calls.some(call => isMusicSideEffectTool(call.name)) && nextConversationState.musicTask ? {musicTask:{...nextConversationState.musicTask,status:action ? 'ACTION_CREATED' : 'UNRESOLVED'}} : {}), pendingProposal: proposal, ...(activeMusicRequest ? { activeMusicRequest } : {}), ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
         } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
         trace: [agentStep(state.runId, 'UNIFIED_TOOL_RESULT', { observations })],
       }
