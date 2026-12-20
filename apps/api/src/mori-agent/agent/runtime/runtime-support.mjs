@@ -80,7 +80,7 @@ export function modelConversationContext(context, historyLimit = 4) {
 }
 
 export function completeRun(logRun, runId, started, model, tokenUsage, finalResponse, trace, action, context = null) {
-  const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage, ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}) }
+  const meta = { ...(logRun.feedbackOutcome ? { feedbackOutcome: logRun.feedbackOutcome } : {}), runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage, ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}) }
   capabilityStage(logRun, 'agent_latency_summary', {
     phases: logRun.timings ?? {}, totalMs: meta.latency, modelCalls: logRun.modelCalls ?? 0,
     musicKnowledgeLookupInvoked: (logRun.musicKnowledgeLookupCount ?? 0) > 0,

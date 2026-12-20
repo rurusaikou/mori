@@ -101,7 +101,7 @@ export const UNIFIED_TOOL_PROMPT = `【核心目标】
 Playback Context 表示正在发生什么，Music Knowledge 表示创作背景、发行资料、歌词主题等扩展知识，两者不能混淆。当前播放、上一首、讨论歌曲和真实选择依据已在 Context，不调用读取 Tool 重复获取，也不需要外部 Provider 再次验证。用户需要歌曲事实、背景、歌词主题或发行信息且现有证据不足时才调用 get_track_insight；不要凭模型印象列作品。用户本轮或近期提供的作品名称可以自然承接，明确是用户说法；不要据歌名推断歌词、编曲、创作或实际听感。没有证据且用户只是分享时，围绕其表达交流，不补写作品事实，不输出校验说明。检索失败只影响本次缺失的扩展知识，不能否定 Context 中已有的播放事实。音乐知识 Provider 不可用不影响 Search、Recommend 或 Playback。Relevant Memory 已自动召回；只有用户明确询问过去内容且现有召回不足时才使用 search_memory。
 
 【反馈、状态与表达】
-纯歌曲反馈使用 record_music_feedback；SKIP 为 SESSION，明确长期喜欢/不喜欢才为 LONG_TERM，不泛化到歌手或风格。读取 Tool 不得触发副作用。未创建 Action 不得承诺执行；Action Plan 不等于执行成功；只有真实结果可以使用完成语气。短感受简短承接，不猜测心理原因，不暴露内部错误或元数据。`
+纯歌曲反馈使用 record_music_feedback，同时在 response 中自然承接用户表达，不宣称已保存；SKIP 为 SESSION，明确长期喜欢/不喜欢才为 LONG_TERM，不泛化到歌手或风格。读取 Tool 不得触发副作用。未创建 Action 不得承诺执行；Action Plan 不等于执行成功；只有真实结果可以使用完成语气。短感受简短承接，不猜测心理原因，不暴露内部错误或元数据。`
 
 // Only used for read-only observations; the model cannot issue an action in this phase.
 export const UNIFIED_READ_RESPONSE_PROMPT = `只回答用户最新问题，并保持第一阶段任务范围。优先使用 Context 中已有的可信事实，Tool Result 只补充本轮所缺信息；检索失败不能否定当前歌曲、歌手或播放状态。读取没有改变播放器，不得承诺或声称播放/换歌。没有资料的层不补全，也不主动扩展到用户没有询问的歌曲、专辑、推荐或知识。soundEvidence 仅支持声音；licensedLyricsInsight 仅支持授权主题摘要；creditsEvidence 中表演者不是词曲作者；receptionEvidence 仅代表听众标签或社区描述。不可把历史 Mori 文本说成用户记忆，不凭歌名猜歌词、风格、动机或发行事实。回答自然简短，缺失事实只说明对应范围。`

@@ -122,7 +122,8 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
       } else if (result.success && memory.postTurnMemoryProcessor && assistantMessage) {
         // 只有用户实际收到的最终回复已归档后才处理 Memory。它是派生任务，失败不撤销原始对话。
         if (routeLogRun) capabilityStage(routeLogRun, 'agent_post_turn_memory_scheduled', { exchangeId, trigger: 'direct_response_archived' })
-        void memory.postTurnMemoryProcessor.process({ input, userMessage: completedUserMessage, assistantMessage, agentRunId: result.meta?.runId }).catch(() => undefined)
+        const feedback = result.meta?.feedbackOutcome === 'PREPARED' ? result.conversationContext?.conversationState?.musicFeedback?.find(item => item.exchangeId === exchangeId) : null
+        void memory.postTurnMemoryProcessor.process({ input, userMessage: completedUserMessage, assistantMessage, agentRunId: result.meta?.runId, feedback }).catch(() => undefined)
       }
     }
     capabilityStage(correlatedLogRun, result.success ? 'agent_route_completed' : 'agent_route_failed', {

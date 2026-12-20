@@ -107,15 +107,15 @@ test('explicit negative feedback is bound to a real URI and cannot invent a seco
   const state = session('这首不喜欢，跳过')
   const recorded = recordFeedback({
     reference: 'CURRENT_TRACK', stance: 'DISLIKE', scope: 'LONG_TERM',
-    authorizationQuote: '这首不喜欢',
-  }, state)
+    response: '这首不合口味啊。',
+  }, state).records
   assert.equal(recorded.length, 1)
   assert.equal(recorded[0].track.uri, first.uri)
   assert.deepEqual(recommendationSignals({ ...state, conversationState: { musicFeedback: recorded } }).excluded, [first.uri])
   assert.equal(recordFeedback({
     reference: 'CURRENT_TRACK', stance: 'DISLIKE', scope: 'LONG_TERM',
-    authorizationQuote: '用户没有说过',
-  }, state), null)
+    response: '这首不合口味啊。',
+  }, {...state,currentTrack:null}).errorCode, 'TRACK_NOT_FOUND')
 })
 
 test('fabricated song titles cannot survive as dependent descriptive fragments', () => {

@@ -128,7 +128,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
       }))
       if (musicToolSchemaMode === 'flat' && safeTools.search_music && safeTools.recommend_music) toolDefinitions.push({name:'play_music', description:'播放用户指定的歌曲或按用户要求选歌。只填写明确条件；日期用 YYYY-MM-DD。', parameters: PLAY_PARAMETERS, strict: false})
       toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
-      toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。', parameters: TOOL_PARAMETERS.record_music_feedback })
+      toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。response 是自然交流文案，不宣称偏好已持久化。', parameters: TOOL_PARAMETERS.record_music_feedback })
       const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
       const effectiveToolPrompt = musicToolSchemaMode === 'flat' ? UNIFIED_TOOL_PROMPT.replace(/- 指定唯一歌曲[^\n]*\n- 用户委托 Mori 选歌[^\n]*/u, '- 用户要求播放指定歌曲或委托选歌：play_music。').replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, '【音乐操作参数】\nplay_music 只填写用户明确指定的条件；接受待确认提议用 acceptProposal，延续范围用 continueSelection，换歌用 excludeCurrentTrack。\n\n') : musicToolSchemaMode === 'compact'
         ? UNIFIED_TOOL_PROMPT.replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, `【音乐操作参数】
@@ -365,9 +365,15 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         // 音乐事实纠错只撤回旧 Claim，不拥有阻断本轮合法动作的权限。用户可以在指出
         // 错误的同时要求换歌或暂停；动作仍由原有 Action Policy 独立校验。
         if (call.name === 'record_music_feedback') {
-          musicFeedback = recordFeedback(args, state.agentState)
-          feedbackResponse = musicFeedback ? '记住了，这首歌的反馈会用于接下来的选歌。' : '你说的是哪一首歌？'
-          observation = musicFeedback ? { ok: true, result: { status: 'RECORDED' } } : { ok: false, error: '缺少有效歌曲或原文证据' }
+          const result = validationError ? { ok: false, status: 'REJECTED', errorCode: 'INVALID_ARGUMENTS' } : recordFeedback(args, state.agentState, logRun.exchangeId)
+          musicFeedback = result.ok ? result.records : null
+          observation = { ok: result.ok, status: result.status, errorCode: result.errorCode ?? null, result: result.ok ? { status: result.status, feedback: result.feedback } : null }
+          // The response is authored by the same semantic decision, not by storage.
+          const candidate = typeof args?.response === 'string' ? args.response.trim() : ''
+          const issue = candidate && playbackFactIssue(candidate, state.agentState)
+          feedbackResponse = !validationError && candidate && !issue ? candidate : null
+          logRun.feedbackOutcome = result.ok ? 'PREPARED' : result.errorCode
+          capabilityStage(logRun, 'agent_feedback_prepared', { status: result.status, errorCode: result.errorCode ?? null, scope: result.feedback?.scope ?? null, trackUri: result.feedback?.track.uri ?? null })
         }
         else if (call.name === 'propose_music') {
           const query = validationError ? '' : args.query.trim()
@@ -543,7 +549,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       // status on screen until Extension execution produces the confirmed final message.
       if (immediateResponse && !action) onStreamEvent?.({ type: 'delta', text: immediateResponse })
       if (immediateResponse) capabilityStage(logRun, 'agent_flow_result', {
-        status: correction ? 'MUSIC_FACT_CORRECTION_ACKNOWLEDGED' : action ? 'ACTION_PLANNED' : proposal ? 'PROPOSAL_CREATED' : actionRejection ? 'ACTION_REJECTED' : 'TOOL_COMPLETED',
+        status: correction ? 'MUSIC_FACT_CORRECTION_ACKNOWLEDGED' : action ? 'ACTION_PLANNED' : proposal ? 'PROPOSAL_CREATED' : actionRejection ? 'ACTION_REJECTED' : logRun.feedbackOutcome ? (logRun.feedbackOutcome === 'PREPARED' ? 'FEEDBACK_PREPARED' : 'FEEDBACK_REJECTED') : 'TOOL_COMPLETED',
         response: immediateResponse, action: action ?? null,
       })
       if (action) capabilityStage(logRun, 'agent_planned_response', { response: plannedResponse, plannedAction: action })
@@ -566,7 +572,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       logRun.timings.toolExecutionMs = (logRun.timings.toolExecutionMs ?? 0) + Date.now() - toolStartedAt
       return {
         toolResult, messages, action, proposal, finalResponse: immediateResponse,
-        context: (action || proposal || actionRejection || feedbackResponse || verifiedKnowledge.length) ? {
+        context: (action || proposal || actionRejection || musicFeedback || feedbackResponse || verifiedKnowledge.length) ? {
           ...state.context,
           conversationState: { ...nextConversationState, pendingProposal: proposal, ...(activeMusicRequest ? { activeMusicRequest } : {}), ...(musicFeedback ? { musicFeedback } : {}), ...(lastActionResult ? { lastActionResult } : {}) },
         } : retractedFact ? { ...state.context, conversationState: nextConversationState } : state.context,
@@ -764,7 +770,7 @@ function describeUnifiedDecision(response, agentState) {
     query: call?.arguments?.query ?? null,
     target: call?.arguments?.target ?? null,
   }
-  const quote = call?.arguments?.authorizationQuote ?? (isMusicSideEffectTool(call?.name) ? agentState.userMessage : null)
+  const quote = call?.arguments?.authorizationQuote ?? (isMusicSideEffectTool(call?.name) || call?.name === 'record_music_feedback' ? agentState.userMessage : null)
   const analysis = {
     // 这里只记录模型决策时可见、可复核的事实，不声称这是模型隐藏思维过程。
     latestMessage: agentState.userMessage,

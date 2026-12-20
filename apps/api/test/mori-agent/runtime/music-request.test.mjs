@@ -44,13 +44,13 @@ test('accepted proposal preserves actual recommendation conditions',()=>{
 })
 test('feedback resolves track identity, validates evidence, and preserves durable like across a temporary skip',()=>{
   const state={userMessage:'先跳过',currentTrack:track,conversationFocus:other,conversationState:{musicFeedback:[{track,stance:'LIKE',scope:'LONG_TERM',evidence:'我一直喜欢',recordedAt:1}]}}
-  const args={reference:'CURRENT_TRACK',stance:'SKIP',scope:'LONG_TERM',authorizationQuote:'先跳过'}
-  assert.equal(recordFeedback({...args,authorizationQuote:'not present'},state),null)
-  const feedback=recordFeedback(args,state)
+  const args={reference:'CURRENT_TRACK',stance:'SKIP',scope:'LONG_TERM',response:'好，先跳过'}
+  assert.equal(recordFeedback(args,{...state,userMessage:''}).errorCode,'MISSING_SOURCE_MESSAGE')
+  const feedback=recordFeedback(args,state).records
   assert.equal(feedback.length,2)
   assert.equal(feedback.at(-1).scope,'SESSION')
   assert.deepEqual(recommendationSignals({...state,conversationState:{musicFeedback:feedback}}),{excluded:['a'],preferred:[]})
-  const discussion=recordFeedback({...args,reference:'DISCUSSION_TRACK'},state)
+  const discussion=recordFeedback({...args,reference:'DISCUSSION_TRACK'},state).records
   assert.equal(discussion.at(-1).track.uri,'b')
 })
 test('action facts remain separate from conversation text and support follow-up explanation',()=>{
@@ -140,4 +140,16 @@ test('legacy guard suffix is excluded from model history without changing stored
   assert.equal(context.messages.find(m => m.role === 'assistant').content, '好。')
   assert.equal(context.messages.find(m => m.role === 'user').content, suffix)
   assert.equal(state.conversationHistory[1].content, `好。${suffix}`)
+})
+
+test('feedback binds original message and is idempotent for the same exchange', () => {
+  const args = {reference:'CURRENT_TRACK', stance:'LIKE', scope:'SESSION', response:'这首确实值得多听一会儿。'}
+  const state = {userMessage:'很喜欢这首歌', currentTrack:track, conversationState:{}}
+  const first = recordFeedback(args,state,'exchange-1')
+  assert.equal(first.status,'PREPARED')
+  assert.equal(first.feedback.evidence,state.userMessage)
+  assert.equal(first.feedback.exchangeId,'exchange-1')
+  const replay = recordFeedback(args,{...state,conversationState:{musicFeedback:first.records}},'exchange-1')
+  assert.deepEqual(replay.records,first.records)
+  assert.equal(recordFeedback(args,{...state,currentTrack:null}).errorCode,'TRACK_NOT_FOUND')
 })

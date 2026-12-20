@@ -118,21 +118,24 @@ export function musicQueryFromLegacy({ target = null, conditions = null, task = 
 }
 export function normalizeFeedback(items) {
   if (!Array.isArray(items)) return []
-  return items.slice(-40).filter((v) => v && ['LIKE','DISLIKE','SKIP'].includes(v.stance) && ['SESSION','LONG_TERM'].includes(v.scope) && typeof v.track?.uri === 'string' && v.track.uri && typeof v.track.title === 'string' && typeof v.track.artist === 'string' && typeof v.evidence === 'string' && Number.isFinite(v.recordedAt)).map((v) => ({ track: { uri: v.track.uri.slice(0,200), title: v.track.title.slice(0,200), artist: v.track.artist.slice(0,200) }, stance: v.stance, scope: v.scope, evidence: v.evidence.slice(0,300), recordedAt: v.recordedAt }))
+  return items.filter((v) => v && ['LIKE','DISLIKE','SKIP'].includes(v.stance) && ['SESSION','LONG_TERM'].includes(v.scope) && typeof v.track?.uri === 'string' && v.track.uri && typeof v.track.title === 'string' && typeof v.track.artist === 'string' && typeof v.evidence === 'string' && Number.isFinite(v.recordedAt)).map((v) => ({ track: { uri: v.track.uri.slice(0,200), title: v.track.title.slice(0,200), artist: v.track.artist.slice(0,200) }, stance: v.stance, scope: v.scope, evidence: v.evidence.slice(0,300), recordedAt: v.recordedAt, ...(typeof v.exchangeId === 'string' ? { exchangeId: v.exchangeId } : {}) }))
 }
 export function recommendationSignals(state) {
-  const latest = new Map(normalizeFeedback(state.conversationState?.musicFeedback).map((v) => [v.track.uri, v]))
+  const latest = new Map(normalizeFeedback(state.conversationState?.musicFeedback).sort((a,b) => Number(a.scope === 'SESSION') - Number(b.scope === 'SESSION') || a.recordedAt - b.recordedAt).map((v) => [v.track.uri, v]))
   const recent = state.conversationHistory?.filter((v) => v.musicAction?.intent === 'RECOMMEND' && v.musicAction.outcome === 'SUCCESS').slice(-5).map((v) => v.musicAction.selectedTrack?.uri).filter(Boolean) ?? []
   return { excluded: [...new Set([...recent, ...[...latest.values()].filter((v) => v.stance !== 'LIKE').map((v) => v.track.uri)])], preferred: [...latest.values()].filter((v) => v.stance === 'LIKE').map((v) => v.track.uri) }
 }
-export function recordFeedback(args, state) {
-  if (!args || Object.keys(args).some((key) => !['reference','stance','scope','authorizationQuote'].includes(key)) || !['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'].includes(args.reference) || !['LIKE','DISLIKE','SKIP'].includes(args.stance) || !['SESSION','LONG_TERM'].includes(args.scope) || typeof args.authorizationQuote !== 'string' || !args.authorizationQuote.trim() || !state.userMessage.includes(args.authorizationQuote.trim())) return null
+export function recordFeedback(args, state, exchangeId = null) {
+  if (!args || !['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'].includes(args.reference) || !['LIKE','DISLIKE','SKIP'].includes(args.stance) || !['SESSION','LONG_TERM'].includes(args.scope)) return { ok: false, status: 'REJECTED', errorCode: 'INVALID_ARGUMENTS' }
+  if (!state.userMessage?.trim()) return { ok: false, status: 'REJECTED', errorCode: 'MISSING_SOURCE_MESSAGE' }
   const track = args.reference === 'CURRENT_TRACK' ? state.currentTrack : args.reference === 'DISCUSSION_TRACK' ? state.conversationFocus : state.conversationHistory?.findLast((v) => v.musicAction?.intent === 'RECOMMEND' && v.musicAction.outcome === 'SUCCESS')?.musicAction.selectedTrack
-  if (!track?.uri) return null
-  const item = { track, stance: args.stance, scope: args.stance === 'SKIP' ? 'SESSION' : args.scope, evidence: args.authorizationQuote, recordedAt: Date.now() }
-  // A temporary skip never erases a durable preference. Session feedback takes precedence
-  // in current ranking but is removed on day rollover.
-  return normalizeFeedback([...normalizeFeedback(state.conversationState?.musicFeedback).filter((v) => v.track.uri !== track.uri || (v.scope === 'LONG_TERM' && item.scope === 'SESSION')), item])
+  if (!track?.uri || typeof track.title !== 'string' || typeof track.artist !== 'string') return { ok: false, status: 'REJECTED', errorCode: 'TRACK_NOT_FOUND' }
+  const item = { track, stance: args.stance, scope: args.stance === 'SKIP' ? 'SESSION' : args.scope, evidence: state.userMessage, exchangeId, recordedAt: Date.now() }
+  const previous = normalizeFeedback(state.conversationState?.musicFeedback)
+  const existing = exchangeId && previous.find(v => v.exchangeId === exchangeId)
+  if (existing) return { ok: true, status: 'PREPARED', feedback: existing, records: previous }
+  const records = normalizeFeedback([...previous.filter(v => v.track.uri !== track.uri || (v.scope === 'LONG_TERM' && item.scope === 'SESSION')), item])
+  return { ok: true, status: 'PREPARED', feedback: records.at(-1), records }
 }
 export function normalizeRecommendationEvidence(value) {
   if (!object(value) || !['LIBRARY_RANKING','CATALOG_RANKING'].includes(value.method) || !['user_library','spotify_search'].includes(value.source) || !Number.isInteger(value.candidateCount) || value.candidateCount < 1 || !Array.isArray(value.reasons) || !Array.isArray(value.missingFeatures) || !Array.isArray(value.matchedFeatures)) return null

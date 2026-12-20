@@ -23,7 +23,7 @@ export async function getCompanionData() {
   // 没有 createdAt 的旧版消息无法可靠判断日期，因此升级后也按历史消息清理。
   if (messages.length !== storedMessages.length) await extensionStorage.setConversation(messages)
   const localDate = localDateKey(now)
-  const retainedFeedback = (storedState?.state.musicFeedback ?? []).filter((feedback) => feedback.scope === 'LONG_TERM').slice(-40)
+  const retainedFeedback = (storedState?.state.musicFeedback ?? []).filter((feedback) => feedback.scope === 'LONG_TERM')
   const newDayState = { ...EMPTY_CONVERSATION_STATE, ...(retainedFeedback.length ? { musicFeedback: retainedFeedback } : {}) }
   const conversationState = storedState?.localDate === localDate ? storedState.state : newDayState
   if (storedState && storedState.localDate !== localDate) await extensionStorage.setConversationState({ localDate, state: newDayState })

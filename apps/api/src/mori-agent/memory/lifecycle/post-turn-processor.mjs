@@ -4,10 +4,20 @@
  */
 export function createPostTurnMemoryProcessor({ extractor, repository, userId, logInfo = () => {}, logError = () => {} }) {
   return {
-    async process({ input, userMessage, assistantMessage, agentRunId = null }) {
-      if (!repository?.available || !userId || !extractor || !userMessage?.id || !assistantMessage?.id) return { processed: false, reason: 'unavailable' }
+    async process({ input, userMessage, assistantMessage, agentRunId = null, feedback = null }) {
+      if (!repository?.available || !userId || (!extractor && !feedback) || !userMessage?.id || !assistantMessage?.id) return { processed: false, reason: 'unavailable' }
       const track = normalizedTrack(input.currentTrack)
       try {
+        if (feedback) {
+          if (feedback.scope !== 'LONG_TERM') return { processed: false, reason: 'session_feedback' }
+          const category = feedback.stance === 'LIKE' ? 'preference' : 'dislike'
+          const existing = await repository.listActiveMusicFacts({ userId, trackUri: feedback.track.uri, limit: 50 })
+          const opposite = existing.find(item => item.track?.uri === feedback.track.uri && item.tags?.includes('dimension:track') && item.tags?.includes(category === 'preference' ? 'dislike' : 'preference'))
+          await repository.upsertMusicFact({ userId, category, dimension: 'track', attribute: feedback.track.uri, content: feedback.evidence, evidence: feedback.evidence, sourceMessageId: userMessage.id, track: feedback.track, confirmed: true, confidence: 1, supersedesId: opposite?.id ?? null, createdAt: userMessage.createdAt })
+          const profile = await repository.refreshTasteProfile({ userId, updatedAt: assistantMessage.createdAt })
+          logInfo('memory', 'explicit_feedback_persisted', { userId, exchangeId: userMessage.exchangeId, agentRunId, trackUri: feedback.track.uri })
+          return { processed: true, factCount: 1, momentCount: 0, tasteDimensionCount: profile.length }
+        }
         const existingFacts = typeof repository.listActiveMusicFacts === 'function'
           ? (await repository.listActiveMusicFacts({ userId, trackUri: track?.uri ?? null, limit: 20 }))
             .map(({ id, content, status, confidence, tags, track: factTrack }) => ({ id, content, status, confidence, tags, track: factTrack ?? null }))

@@ -17,7 +17,7 @@ export const TOOL_PARAMETERS = {
       command: { type: 'string', enum: ['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'] },
     }, required: ['command'], additionalProperties: false,
   },
-  record_music_feedback: { type: 'object', properties: { reference: { type: 'string', enum: ['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'] }, stance: { type: 'string', enum: ['LIKE','DISLIKE','SKIP'] }, scope: { type: 'string', enum: ['SESSION','LONG_TERM'] }, authorizationQuote: { type: 'string' } }, required: ['reference','stance','scope','authorizationQuote'], additionalProperties: false },
+  record_music_feedback: { type: 'object', properties: { reference: { type: 'string', enum: ['CURRENT_TRACK','DISCUSSION_TRACK','LAST_RECOMMENDATION'] }, stance: { type: 'string', enum: ['LIKE','DISLIKE','SKIP'] }, scope: { type: 'string', enum: ['SESSION','LONG_TERM'] }, response: { type: 'string' } }, required: ['reference','stance','scope','response'], additionalProperties: false },
   propose_music: {
     type: 'object', properties: {
       query: { type: 'string' }, response: { type: 'string' }, conditions: conditionsSchema,

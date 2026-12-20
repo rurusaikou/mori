@@ -2,7 +2,7 @@ import { containsProtocolOutput } from '../../response/validation/public-protoco
 export { containsProtocolOutput } from '../../response/validation/public-protocol.mjs'
 import { randomUUID } from 'node:crypto'
 import { normalizeConditions } from '../../music/catalog/music-request.mjs'
-import { KNOWN_TOOL_NAMES } from '../tools/contracts.mjs'
+import { KNOWN_TOOL_NAMES, TOOL_PARAMETERS } from '../tools/contracts.mjs'
 
 export function expandExperimentalMusicArguments(name, args, state, mode) {
   if (mode !== 'compact' || !['search_music', 'recommend_music'].includes(name) || !args?.musicQuery) return args
@@ -25,6 +25,7 @@ export function expandExperimentalMusicArguments(name, args, state, mode) {
 
 export function validateToolArguments(name, args, tool = null) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool 参数必须是 JSON 对象'
+  if (name === 'record_music_feedback') return matchesSchema(args, TOOL_PARAMETERS.record_music_feedback) && args.response.trim() && !containsProtocolOutput(args.response) ? null : 'Invalid feedback parameters'
   if (name === 'search_memory') return typeof args.query === 'string' && args.query.trim() && Object.keys(args).every((key) => key === 'query') ? null : 'search_memory 只接受非空 query'
   if (name === 'get_track_insight') {
     if (tool?.supportsEntityLookup === false) return Object.keys(args).length ? '当前歌曲证据读取不接受实体查询参数' : null

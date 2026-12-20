@@ -37,7 +37,7 @@ export type MusicTaskState = {
   status: 'ACTIVE' | 'SATISFIED' | 'UNSATISFIED' | 'CANCELLED'
   updatedAt: number
 }
-export type MusicFeedback = { track: Pick<MusicTrack, 'uri' | 'title' | 'artist'>; stance: 'LIKE' | 'DISLIKE' | 'SKIP'; scope: 'SESSION' | 'LONG_TERM'; evidence: string; recordedAt: number }
+export type MusicFeedback = { track: Pick<MusicTrack, 'uri' | 'title' | 'artist'>; stance: 'LIKE' | 'DISLIKE' | 'SKIP'; scope: 'SESSION' | 'LONG_TERM'; evidence: string; recordedAt: number; exchangeId?: string }
 export type RecommendationEvidence = {
   method: 'LIBRARY_RANKING' | 'CATALOG_RANKING'
   source: 'user_library' | 'spotify_search'
