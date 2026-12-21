@@ -182,3 +182,15 @@ test('summarizes assembled context without dumping conversation history or full 
   assert.doesNotMatch(line, /不应重复写入摘要/)
   assert.doesNotMatch(line, /旧事实正文/)
 })
+
+test('mirrored catalog events show the concrete search or recommendation Tool step', () => {
+  const line = formatCapabilityLogLine({
+    source: 'runtime', timestamp: '2026-12-21T12:00:00.000Z', runId: 'run-music',
+    capability: 'conversation_agent', promptVersion: 'mori-agent-v1.6', stage: 'agent_music_tool_flow',
+    tool: 'search_music', actionId: 'action-search', clientEvent: 'music_local_catalog_matched',
+    step: '本地候选匹配', details: { inputCount: 30, entityMatchedCount: 2, constraintMatchedCount: 1 }, clientLevel: 'info',
+  })
+  assert.match(line, /【Music Tool｜search_music｜本地候选匹配】/)
+  assert.match(line, /Action action-search/)
+  assert.match(line, /"constraintMatchedCount":1/)
+})

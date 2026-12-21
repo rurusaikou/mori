@@ -147,7 +147,31 @@ function describe(entry) {
     'diagnostic/daily_log_probe_second': () => '日志追加测试（第二次写入）。',
     'diagnostic/file_log_probe': () => '日志文件写入诊断测试。',
   }
-  return descriptions[key]?.() ?? `记录事件“${safe(entry.event)}”。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
+  if (descriptions[key]) return descriptions[key]()
+  if (entry.category === 'conversation' && (entry.event?.startsWith('music_') || entry.event?.startsWith('agent_music_') || entry.event === 'agent_track_played')) {
+    return `【Music Tool｜${safe(entry.tool)}】${musicToolStepName(entry.event)}；Action ${safe(entry.actionId)}；${compactBusinessData(entry)}。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
+  }
+  return `记录事件“${safe(entry.event)}”。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
+}
+
+function musicToolStepName(event) {
+  return ({
+    agent_music_action_started: '客户端执行开始', music_catalog_request_started: '请求解析', music_catalog_source_planned: '数据源规划',
+    music_local_catalog_load_started: '曲库加载开始', music_local_catalog_loaded: '曲库加载完成', music_local_catalog_failed: '曲库加载失败',
+    music_query_prepared: '结构化查询', music_local_catalog_matched: '本地候选匹配', music_spotify_query_variants_prepared: 'Spotify 查询规划',
+    music_spotify_query_attempted: 'Spotify 查询尝试', music_spotify_search_started: 'Spotify 检索开始', music_spotify_search_completed: 'Spotify 检索完成',
+    music_spotify_search_failed: 'Spotify 检索失败', music_spotify_candidates_evaluated: 'Spotify 候选验收', music_catalog_source_selected: '数据源确定',
+    music_candidate_recall_completed: '候选召回完成', music_recommendation_profile_loaded: '用户画像读取', music_feature_cache_lookup_started: '特征读取开始',
+    music_feature_cache_lookup_completed: '特征读取完成', music_feature_cache_unavailable: '特征不可用', music_recommendation_ranking_started: '推荐排序开始',
+    music_recommendation_ranking_completed: '推荐排序完成', music_query_validation_completed: '条件验收', music_candidate_selected: '最终选择',
+    music_candidate_selection_empty: '无可用候选', agent_music_query_result: '业务查询结果', agent_music_candidate_selected: '播放目标确定', agent_track_played: '播放状态确认',
+  })[event] ?? safe(event)
+}
+
+function compactBusinessData(entry) {
+  const omitted = new Set(['timestamp','receivedAt','source','level','category','event','agentRunId','promptVersion','tool','actionId','error'])
+  try { return safe(JSON.stringify(Object.fromEntries(Object.entries(entry).filter(([key]) => !omitted.has(key))))) }
+  catch { return '无可读业务字段' }
 }
 
 function reason(value) {

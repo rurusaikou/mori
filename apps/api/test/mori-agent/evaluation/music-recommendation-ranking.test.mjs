@@ -25,9 +25,12 @@ test('conservative fuzzy matching tolerates a small name typo without broad subs
 test('exclude before choosing a library result; remote fallback only when needed', async () => {
   const remote = { ...tracks[0], uri:'remote' }
   let calls=0
-  const args = { library:[tracks[0]], query:'身骑白马', excluded:['a'], search:async()=>{calls++;return [remote]} }
+  const events = []
+  const args = { library:[tracks[0]], query:'身骑白马', excluded:['a'], search:async()=>{calls++;return [remote]}, trace:(event,data)=>events.push({event,data}) }
   assert.equal((await resolveSearchCandidates(args))[0].uri,'remote')
   assert.ok(calls>0)
+  assert.deepEqual(events.map((item)=>item.event), ['music_local_catalog_matched','music_spotify_query_variants_prepared','music_spotify_query_attempted','music_spotify_candidates_evaluated','music_catalog_source_selected'])
+  assert.equal(events.at(-1).data.reason, 'REMOTE_CONSTRAINTS_SATISFIED')
   calls=0
   assert.equal((await resolveSearchCandidates({...args,excluded:[]}))[0].uri,'a')
   assert.equal(calls,0)
@@ -75,7 +78,10 @@ test('both entity playback paths fall back only after all hard constraints are c
 
 test('open recommendation never sends conversation text to Spotify', async () => {
   const search = async () => { throw Error('unexpected remote search') }
-  assert.equal((await resolveSearchCandidates({ library: tracks, search, query: '随便放一首', open: true })).length, tracks.length)
+  const events = []
+  assert.equal((await resolveSearchCandidates({ library: tracks, search, query: '随便放一首', open: true, trace:(event,data)=>events.push({event,data}) })).length, tracks.length)
+  assert.equal(events.at(-1).event, 'music_catalog_source_selected')
+  assert.equal(events.at(-1).data.reason, 'LOCAL_CONSTRAINTS_SATISFIED')
   assert.deepEqual(await resolveSearchCandidates({ library: [], search, query: '随便放一首', open: true }), [])
 })
 

@@ -13,17 +13,19 @@ export async function resolveSearchCandidates({ library, search, query, target, 
   }
   const local = match(library, 'user_library')
   const accepted = accept(local)
-  trace('music_local_catalog_matched', { inputCount: library.length, entityMatchedCount: local.length, constraintMatchedCount: accepted.length })
+  trace('music_local_catalog_matched', { inputCount: library.length, eligibleCount: eligibleTracks(library, excluded).length, excludedCount: excluded.length, entityMatchedCount: local.length, constraintMatchedCount: accepted.length })
   if (accepted.length || localOnly || open) {
-    trace('music_catalog_source_selected', { source: 'user_library', candidateCount: accepted.length })
+    trace('music_catalog_source_selected', { source: 'user_library', candidateCount: accepted.length, reason: accepted.length ? 'LOCAL_CONSTRAINTS_SATISFIED' : localOnly ? 'SCOPE_FORBIDS_REMOTE_FALLBACK' : 'OPEN_RECOMMENDATION_USES_LIBRARY' })
     return local
   }
   const variants = musicQueryVariants(query, target)
+  trace('music_spotify_query_variants_prepared', { variantCount: variants.length, variants })
   let successful = 0
   let lastError
   const remote = []
   for (const q of variants) {
     try {
+      trace('music_spotify_query_attempted', { query: q, attempt: successful + 1 })
       remote.push(...await search(q))
       successful++
     } catch (error) {
@@ -35,14 +37,15 @@ export async function resolveSearchCandidates({ library, search, query, target, 
     }
     const matched = match(remote, 'spotify_search')
     const valid = accept(matched)
+    trace('music_spotify_candidates_evaluated', { query: q, accumulatedCount: remote.length, entityMatchedCount: matched.length, constraintMatchedCount: valid.length })
     if (valid.length) {
-      trace('music_catalog_source_selected', { source: 'spotify_search', candidateCount: valid.length, attemptedQueries: successful })
+      trace('music_catalog_source_selected', { source: 'spotify_search', candidateCount: valid.length, attemptedQueries: successful, reason: 'REMOTE_CONSTRAINTS_SATISFIED' })
       return matched
     }
   }
   if (lastError) throw lastError
   const matched = match(remote, 'spotify_search')
-  trace('music_catalog_source_selected', { source: 'spotify_search', candidateCount: accept(matched).length, attemptedQueries: successful })
+  trace('music_catalog_source_selected', { source: 'spotify_search', candidateCount: accept(matched).length, attemptedQueries: successful, reason: 'REMOTE_QUERIES_EXHAUSTED' })
   return matched
 }
 /** Rank only observed metadata/features. Missing measurements are not filled by a model. */

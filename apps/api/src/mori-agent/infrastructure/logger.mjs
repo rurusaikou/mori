@@ -66,7 +66,7 @@ export function recentCapabilityLogs() { return debugRuns.slice(-100) }
 
 export function formatCapabilityLogLine(entry) {
   const time = localTime(entry.timestamp)
-  const level = ['failed', 'agent_error', 'agent_client_action_failed', 'agent_unified_model_invalid', 'agent_unified_transport_failed'].includes(entry.stage) ? '错误' : '信息'
+  const level = ['failed', 'agent_error', 'agent_client_action_failed', 'agent_unified_model_invalid', 'agent_unified_transport_failed'].includes(entry.stage) || entry.clientLevel === 'error' ? '错误' : '信息'
   const source = entry.source === 'test' ? '测试' : entry.source === 'debug' ? '调试' : '真实'
   return `${time} [${source}] [${level}] [mori_agent/${entry.capability}/${entry.stage}] ${describeStage(entry)}`
 }
@@ -154,6 +154,7 @@ function describeStage(entry) {
     agent_client_action_started: () => `${identity}：客户端开始执行服务端规划的播放动作。${readable(eventData(entry))}。`,
     agent_client_action_completed: () => `${identity}：客户端已确认播放动作真实完成。${readable(eventData(entry))}。`,
     agent_client_action_failed: () => `${identity}：客户端播放动作执行失败。${readable(eventData(entry))}。`,
+    agent_music_tool_flow: () => `${identity}：【Music Tool｜${safe(entry.tool)}｜${safe(entry.step)}】Action ${safe(entry.actionId)}；客户端事件 ${safe(entry.clientEvent)}；${readable(entry.details ?? {})}。`,
     agent_conversation_archived: () => `${identity}：本轮用户消息与 assistant 回复已写入 Conversation Store。${readable(eventData(entry))}。`,
     agent_post_turn_memory_deferred: () => `${identity}：Post-turn Memory 暂不执行，等待客户端动作真实结果。${readable(eventData(entry))}。`,
     agent_post_turn_memory_scheduled: () => `${identity}：最终对话事实已归档，Post-turn Memory Processing 已异步调度。${readable(eventData(entry))}。`,

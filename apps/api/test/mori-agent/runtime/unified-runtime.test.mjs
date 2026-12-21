@@ -805,7 +805,9 @@ test('unified logs the readable input-intent-analysis-decision-tool-result flow'
   assert.equal(modelResult.runtimeStatus, 'SUCCESS')
   assert.equal(modelResult.selectedTool, 'playback_control')
   assert.equal(modelResult.actionStatus, 'DECIDED')
-  assert.equal(modelResult.userTaskStatus, 'UNKNOWN')
+  // Policy/execution have not finished yet, but a valid side-effect candidate makes the task
+  // observably pending rather than unknown.
+  assert.equal(modelResult.userTaskStatus, 'PENDING')
 })
 
 test('unified runtime gates playback action and routes the approved action to Extension', async () => {

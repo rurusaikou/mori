@@ -57,3 +57,14 @@ test('formats correlation ids into conversation log lines', () => {
   assert.match(line, /Run 33333333-3333-4333-8333-333333333333/)
 })
 
+test('formats search and recommendation internals as explicit Music Tool steps', () => {
+  const line = formatLogLine({
+    timestamp: new Date().toISOString(), level: 'info', category: 'conversation',
+    event: 'music_recommendation_ranking_completed', tool: 'recommend_music', actionId: 'action-1',
+    agentRunId: 'run-1', rankedCount: 8, topCandidates: [{ title: '测试歌曲', score: 9.2 }],
+  })
+  assert.match(line, /【Music Tool｜recommend_music】推荐排序完成/)
+  assert.match(line, /Action action-1/)
+  assert.match(line, /rankedCount/)
+})
+

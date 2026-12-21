@@ -6,7 +6,7 @@ export function createAgentActionExecutor({ music, findMusicCandidates, actionFa
     let diagnostics
     let failedStage = 'AUTHORIZATION'
     let observedBefore = null
-    const identity = { actionId: request.actionId, agentRunId: request.agentRunId ?? null }
+    const identity = { actionId: request.actionId, agentRunId: request.agentRunId ?? null, promptVersion: request.promptVersion ?? null, tool: request.type === 'playback_control' ? 'playback_control' : request.intent === 'SEARCH' ? 'search_music' : 'recommend_music' }
     const expired = () => Date.now() >= (request.executeBefore ?? 0)
     try {
       if (expired()) return { outcome: 'TIMEOUT', selectedTrack, observedPlayback: null, errorCode: 'ACTION_EXPIRED' }
