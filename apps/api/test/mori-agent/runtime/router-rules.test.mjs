@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { routeByRules } from '../../../src/mori-agent/agent/runtime/router-rules.mjs'
 import { createMoriAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
+import { adaptPlayMusic } from '../../../src/mori-agent/agent/tools/contracts.mjs'
 
 const track = { uri: 'spotify:track:current', title: '当前歌曲', artist: '歌手' }
 const withTrack = { currentTrack: track, playbackState: { status: 'playing', currentTrack: track } }
@@ -52,4 +53,15 @@ test('router: control intent completes with zero LLM calls', async () => {
   assert.equal(calls, 0)
   assert.equal(result.action.type, 'playback_control')
   assert.equal(result.action.command, 'NEXT')
+})
+
+test('play_music title evidence gate drops hallucinated titles', () => {
+  const state = { userMessage: '徐佳莹最近出新歌了', conversationHistory: [], currentTrack: null }
+  const adapted = adaptPlayMusic({ title: '新事宜', artist: '徐佳莹' }, state)
+  assert.equal(adapted.name, 'recommend_music')
+  assert.equal(adapted.arguments.musicQuery.entity.title, null)
+  assert.deepEqual(adapted.arguments.musicQuery.sort, [{ field: 'RELEASE_DATE', direction: 'DESC' }])
+  const evidenced = adaptPlayMusic({ title: '晴天', artist: '周杰伦' }, { ...state, userMessage: '放周杰伦的晴天' })
+  assert.equal(evidenced.name, 'search_music')
+  assert.equal(evidenced.arguments.musicQuery.entity.title, '晴天')
 })

@@ -47,6 +47,15 @@ export const PLAY_PARAMETERS = { type: 'object', properties: {
 }, additionalProperties: false }
 
 export function adaptPlayMusic(args, state) {
+  // 歌名证据门：title 必须出现在用户原话、历史或当前/讨论歌曲中。
+  // 模型凭印象编造的歌名（如把“出新歌了”编成具体标题）直接丢弃，
+  // 退化为按歌手选歌；提到新歌/最新时转为 latest 排序。
+  const evidenceText = [state.userMessage, ...(state.conversationHistory ?? []).map((m) => m.content),
+    state.currentTrack?.title, state.conversationFocus?.title].filter(Boolean).join('\n')
+  const title = args.title?.trim()
+  if (title && !evidenceText.includes(title)) {
+    args = { ...args, title: undefined, latest: args.latest || /新歌|最新|最近出/u.test(state.userMessage) }
+  }
   const entity = Object.fromEntries(['title','artist','album','version'].map(key => [key, args[key]?.trim() || null]))
   const name = entity.title && !args.acceptProposal && !args.continueSelection ? 'search_music' : 'recommend_music'
   const filters = []

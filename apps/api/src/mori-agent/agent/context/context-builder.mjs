@@ -48,7 +48,7 @@ function moduleSource(name) {
 }
 
 function buildRuntimeContext(state, knowledgeAvailability, timePlacement) {
-  const lines = ['【当前运行环境】', ...(timePlacement === 'tail' ? [] : [`当前时间：${new Date().toISOString()}`]), `时区：${state.worldState.timeZone}`]
+  const lines = ['【当前运行环境】', ...(timePlacement === 'tail' ? [] : [`当前日期：${new Date().toISOString().slice(0, 10)}`]), `时区：${state.worldState.timeZone}`]
   lines.push(`播放状态：${state.playbackState.status}`)
   lines.push(`当前歌曲：${describeTrack(state.playbackState.currentTrack)}`)
   lines.push(`上一首：${describeTrack(state.playbackState.previousTrack)}`)
@@ -56,7 +56,7 @@ function buildRuntimeContext(state, knowledgeAvailability, timePlacement) {
   lines.push('播放动作归属：未确认；当前歌曲与历史选择匹配不能证明谁实际启动了播放。')
   if (state.conversationState?.musicTask) lines.push(`最近语义任务（非播放证据）：${clip(JSON.stringify(state.conversationState.musicTask), 500)}`)
   const scope = state.conversationState?.activeMusicRequest
-  if (scope) lines.push(`上次选歌范围（仅供用户要求继续选歌时继承，不是授权）：${clip(JSON.stringify(scope), 360)}`)
+  if (scope) lines.push(`上次选歌范围（仅供用户要求继续选歌时继承，不是授权）：${clip(scope.queryText ?? scope.query?.entity?.title ?? '', 120)}`)
   if (scope?.taskId && scope.lastResult) lines.push(`历史选歌任务：${scope.taskId}；状态=${scope.status}；目录验收=${scope.lastResult.satisfaction}；覆盖=${scope.lastResult.coverage.completeness}；已检查来源=${scope.lastResult.coverage.sourcesSearched.join(',') || '无'}；满足=${clip(scope.lastResult.evidence.matchedConditions.join('；'), 220) || '无'}；未满足=${clip(scope.lastResult.evidence.unmetConditions.join('；'), 180) || '无'}；无法核实=${clip(scope.lastResult.evidence.unverifiedConditions.join('；'), 180) || '无'}。该目录证据可用于解释本次选择，但不得扩展成未检索的音乐知识。`)
   if (state.conversationFocus) lines.push(`最近讨论的歌曲：${describeTrack(state.conversationFocus)}`)
   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
