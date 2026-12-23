@@ -77,7 +77,7 @@ export function validateDecisionContract(response, completion = null, definition
     // flat 模式只广告 play_music，但 search/recommend 仍是已知执行入口，
     // 用其静态参数契约校验；authorizationQuote 是 Policy 证据字段，不进模型 Schema。
     const parameters = definition?.parameters ?? TOOL_PARAMETERS[call.name]
-    const { authorizationQuote, ...schemaArguments } = call.arguments
+    const { authorizationQuote, conditions: _legacyConditions, ...schemaArguments } = call.name === 'propose_music' ? call.arguments : { ...call.arguments, conditions: undefined }
     if (mode !== 'legacy' && (!parameters || !matchesSchema(schemaArguments, parameters))) return { valid: false, reason: 'INVALID_TOOL_SCHEMA', details: { tool: call.name, arguments: call.arguments, errors: schemaErrors(schemaArguments, parameters) } }
     return { valid: true, reason: null }
   }

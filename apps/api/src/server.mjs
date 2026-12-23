@@ -28,6 +28,7 @@ import { createMusicKnowledgeProviders, musicKnowledgeProviderAvailability } fro
 import { createMusicKnowledgeLookup } from './mori-agent/music/knowledge/music-knowledge-lookup.mjs'
 import { createTrackInsightRepository } from './mori-agent/music/knowledge/insight-repository.mjs'
 import { createPostTurnMemoryProcessor } from './mori-agent/memory/lifecycle/post-turn-processor.mjs'
+import { createMemoryConsolidation } from './mori-agent/memory/lifecycle/consolidation.mjs'
 
 const port = Number(process.env.MORI_API_PORT || 3211)
 const dataDirectory = fileURLToPath(new URL('../data/', import.meta.url))
@@ -52,7 +53,17 @@ const memoryRepository = await createPostgresMemoryRepository({
   logError,
 })
 // V0.1 暂无账号系统；开发身份必须由服务端环境变量固定，不能相信 Extension 请求体。
-const memoryUserId = process.env.MORI_MEMORY_USER_ID?.trim() || null
+const memoryUserId = process.env.MORI_MEMORY_USER_ID?.trim() || (memoryRepository.available ? 'mori-local-user' : null)
+// 记忆链路状态必须在启动日志一眼可见：静默回退到 LOCAL_MEMORY 是此前
+// “记忆没实现”的直接原因（DB 未配置或 userId 缺失时每轮零召回且无提示）。
+logInfo('memory', 'chain_status', {
+  repositoryAvailable: memoryRepository.available,
+  backend: memoryRepository.backend ?? null,
+  unavailableReason: memoryRepository.available ? null : (memoryRepository.reason ?? 'unknown'),
+  memoryUserId,
+  embeddingConfigured: Boolean(memoryEmbedding),
+  postTurnExtraction: Boolean(memoryRepository.available && memoryUserId),
+})
 const memoryCandidateCapability = createMemoryCapability(structuredLlm)
 const postTurnMemoryProcessor = createPostTurnMemoryProcessor({
   extractor: (input) => memoryCandidateCapability.execute(input),
@@ -61,6 +72,14 @@ const postTurnMemoryProcessor = createPostTurnMemoryProcessor({
   logInfo,
   logError,
 })
+const memoryConsolidation = createMemoryConsolidation({
+  repository: memoryRepository, userId: memoryUserId,
+  extractor: (input) => memoryCandidateCapability.execute(input), logInfo, logError,
+})
+if (memoryRepository.available && memoryUserId) {
+  void memoryConsolidation.runOnce().catch(() => undefined)
+  setInterval(() => void memoryConsolidation.runOnce().catch(() => undefined), 6 * 60 * 60 * 1000).unref()
+}
 const trackInsightRepository = createTrackInsightRepository()
 const songUnderstandingAgent = createSongUnderstandingAgent({
   llm: structuredLlm,
@@ -93,6 +112,10 @@ createServer(async (request, response) => {
   if (await handleCapabilityRequest(request, response)) return
   if (!isAllowedOrigin(request)) { json(request, response, 403, { error: 'Origin is not allowed' }); return }
   if (request.method === 'OPTIONS') { json(request, response, 204, null); return }
+  if (request.method === 'GET' && request.url === '/health') {
+    json(request, response, 200, { ok: true, memory: { available: memoryRepository.available, backend: memoryRepository.backend ?? null, userIdConfigured: Boolean(memoryUserId), embeddingConfigured: Boolean(memoryEmbedding) } })
+    return
+  }
   if (await handleAgentRequest(request, response)) return
   if (await handleMemoryRequest(request, response)) return
   if (request.method === 'POST' && request.url === '/logs') { await handleLogsRoute(request, response); return }

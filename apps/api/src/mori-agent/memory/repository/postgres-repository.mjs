@@ -200,7 +200,11 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
           WHEN ($3::text IS NOT NULL AND lower(m.track_title)=lower($3)) OR ($4::text IS NOT NULL AND lower(m.track_artist)=lower($4)) THEN 1
           ELSE 2 END,
           (0.6 * CASE WHEN $7::vector IS NULL OR m.embedding IS NULL THEN 0 ELSE GREATEST(0, 1 - (m.embedding <=> $7::vector)) END
-           + 0.4 * similarity(m.content,$5)) DESC, m.updated_at DESC
+           + 0.4 * similarity(m.content,$5))
+          -- 时效衰减与显著性：越久未更新权重越低（180 天半衰），置信度作乘数。
+          -- 与 Muse 记忆一致：旧记忆不删除，但召回排序自然让位于新事实。
+          * (0.7 + 0.3 * exp(-EXTRACT(EPOCH FROM (now() - m.updated_at)) / 86400.0 / 180.0))
+          * (0.8 + 0.2 * m.confidence) DESC, m.updated_at DESC
         LIMIT $6
       `, [userId, trackUri, trackTitle, trackArtist, query, boundedLimit, vector ? vectorLiteral(vector) : null, includeCandidates])
       return result.rows.map(memoryRow)
@@ -388,6 +392,50 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
       logInfo('memory', 'memory_confirmed', { userId, memoryId: id, confirmed: Boolean(confirmed) })
       return confirmed
     },
+    async backfillEmbeddings({ limit = 50 } = {}) {
+      if (!embeddingProvider) return { scanned: 0, filled: 0 }
+      const rows = (await pool.query(
+        `SELECT id,content FROM agent_memories WHERE embedding IS NULL AND status IN ('candidate','confirmed') ORDER BY created_at LIMIT $1`,
+        [Math.max(1, Math.min(limit, 200))])).rows
+      let filled = 0
+      for (const row of rows) {
+        const vector = await optionalEmbedding(embeddingProvider, row.content, logError)
+        if (!vector) continue
+        await pool.query(`UPDATE agent_memories SET embedding=$2::vector,embedding_model=$3 WHERE id=$1`,
+          [row.id, vectorLiteral(vector), embeddingProvider.model])
+        filled += 1
+      }
+      if (filled) logInfo('memory', 'embedding_backfilled', { scanned: rows.length, filled })
+      return { scanned: rows.length, filled }
+    },
+    async listDirtyDays({ userId, limit = 7 }) {
+      const result = await pool.query(
+        `SELECT local_date,time_zone FROM daily_analyses WHERE user_id=$1 AND analysis_status='dirty' ORDER BY local_date LIMIT $2`,
+        [userId, limit])
+      return result.rows.map((row) => ({ localDate: row.local_date, timeZone: row.time_zone }))
+    },
+    async listDayMessages({ userId, localDate, limit = 200 }) {
+      const result = await pool.query(
+        `SELECT id,role,content,track_title,track_artist,created_at FROM conversation_messages
+         WHERE user_id=$1 AND local_date=$2 ORDER BY created_at LIMIT $3`, [userId, localDate, limit])
+      return result.rows
+    },
+    async markDayAnalyzed({ userId, localDate }) {
+      await pool.query(`UPDATE daily_analyses SET analysis_status='analyzed',updated_at=now() WHERE user_id=$1 AND local_date=$2`, [userId, localDate])
+    },
+    async deleteAllForUser({ userId }) {
+      required(userId, 'userId')
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        for (const table of ['memory_evidence', 'memory_edges', 'memory_nodes', 'agent_memories', 'conversation_messages', 'listening_events', 'daily_analyses']) {
+          await client.query(`DELETE FROM ${table} WHERE user_id=$1`, [userId])
+        }
+        await client.query('COMMIT')
+      } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+      logInfo('memory', 'all_deleted', { userId })
+      return { deleted: true }
+    },
     async health() {
       const result = await pool.query('SELECT current_database() AS database, extversion FROM pg_extension WHERE extname = $1', ['vector'])
       return { available: true, backend: 'postgres_pgvector', database: result.rows[0]?.database ?? null, pgvectorVersion: result.rows[0]?.extversion ?? null, embeddingModel: embeddingProvider?.model ?? null }
@@ -416,6 +464,9 @@ export function createUnavailableMemoryRepository(reason) {
     list: async () => [],
     softDelete: async () => false,
     confirmMemory: async () => null,
+    backfillEmbeddings: async () => ({ scanned: 0, filled: 0 }),
+    listDirtyDays: async () => [], listDayMessages: async () => [], markDayAnalyzed: async () => {},
+    deleteAllForUser: async () => ({ deleted: false }),
     health: async () => ({ available: false, backend: 'unavailable', reason }),
     close: async () => {},
   }

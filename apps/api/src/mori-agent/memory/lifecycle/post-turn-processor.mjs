@@ -38,10 +38,18 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
           return { processed: false, reason: 'extraction_failed' }
         }
         const facts = []
-        for (const fact of extracted.data.facts) facts.push(await repository.upsertMusicFact({
+        for (const fact of extracted.data.facts) {
+          // 冲突消解：同维度同属性的相反偏好，旧事实 supersede 而非并存，
+          // 避免召回时新旧矛盾一起进 Context（与 Muse 记忆的 correction 语义一致）。
+          const opposite = existingFacts.find((item) => item.tags?.includes(`dimension:${fact.dimension}`) && (!fact.attribute || item.tags?.includes(`attribute:${fact.attribute}`))
+            && item.content !== fact.content
+            && ((fact.category === 'preference' && item.tags?.includes('dislike'))
+              || (fact.category === 'dislike' && item.tags?.includes('preference'))))
+          facts.push(await repository.upsertMusicFact({ supersedesId: opposite?.id ?? null,
           userId, ...fact, sourceMessageId: userMessage.id, track,
-          confirmed: false, // 抽取事实一律 candidate，确认只在设置页发生，不按模型自报置信度自动确认 createdAt: userMessage.createdAt,
-        }))
+          confirmed: false, // 抽取事实一律 candidate，确认只在设置页发生，不按模型自报置信度自动确认
+          createdAt: userMessage.createdAt,
+        })) }
         const moments = []
         for (const moment of extracted.data.moments) moments.push(await repository.createMusicMoment({
           userId, summary: moment.summary, userReflection: moment.userReflection,

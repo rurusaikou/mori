@@ -210,7 +210,9 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
           : tool.parameters ?? TOOL_PARAMETERS[tool.name],
       }))
       if (musicToolSchemaMode === 'flat' && safeTools.search_music && safeTools.recommend_music) toolDefinitions.push({name:'play_music', description:'播放用户指定的歌曲或按用户要求选歌。只填写明确条件；日期用 YYYY-MM-DD。', parameters: PLAY_PARAMETERS, strict: false})
-      toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: TOOL_PARAMETERS.propose_music })
+      toolDefinitions.push({ name: 'propose_music', description: '提出一个尚未执行的音乐建议，保存为待确认状态；不搜索、不播放', parameters: musicToolSchemaMode === 'flat'
+        ? { type: 'object', properties: { query: { type: 'string' }, response: { type: 'string' }, artist: { type: 'string' }, title: { type: 'string' } }, required: ['query', 'response'], additionalProperties: false }
+        : TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。response 是自然交流文案，不宣称偏好已持久化。', parameters: TOOL_PARAMETERS.record_music_feedback })
       const built = buildMoriContext({ persona, state: agentState, relevantMemory, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
       const effectiveToolPrompt = musicToolSchemaMode === 'flat' ? UNIFIED_TOOL_PROMPT.replace(/- 指定唯一歌曲[^\n]*\n- 用户委托 Mori 选歌[^\n]*/u, '- 用户要求播放指定歌曲或委托选歌：play_music。').replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, '【音乐操作参数】\nplay_music 只填写用户明确指定的条件；接受待确认提议用 acceptProposal，延续范围用 continueSelection，换歌用 excludeCurrentTrack。用户分享消息（如“某歌手出新歌了”）不是播放授权，先自然承接或提议，不要直接播放。title 只能填用户或 Context 中出现过的歌名，绝不凭印象编造；用户说新歌/最新但没给歌名时用 artist + latest，不填 title。否定和不爱听是反馈，先承接并询问方向，不要立刻随机放一首具体的歌。\n\n') : musicToolSchemaMode === 'compact'
@@ -470,7 +472,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           else if (safePublicReply(response) !== response) observation = { ok: false, error: '建议回复含内部上下文标记' }
           else if (responseIssue) observation = { ok: false, error: `propose_music.response 不能声称未执行的播放事实：${responseIssue}` }
           else {
-            const conditions = normalizeConditions(args.conditions)
+            const conditions = normalizeConditions(args.conditions ?? ((args.artist || args.title) ? { target: { title: args.title ?? null, artist: args.artist ?? null, album: null, version: null }, features: null } : null))
             proposal = { type: 'RECOMMEND', query, status: 'AWAITING_CONFIRMATION', ...(conditions ? { conditions } : {}) }
             // 提案条件是业务决策，response 只是表达。未经验证的作品名只替换文案，
             // 不能取消一个结构合法、没有副作用的提案。

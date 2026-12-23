@@ -33,6 +33,10 @@ export function createMemoryRoutes({ repository, userId }) {
         json(request, response, 200, { associations: await repository.retrieveAssociations({ userId, trackUri: decodeURIComponent(associationsMatch[1]), limit: 25 }) })
         return true
       }
+      if (request.method === 'DELETE' && request.url === '/memory/all') {
+        json(request, response, 200, await repository.deleteAllForUser({ userId }))
+        return true
+      }
       const deleteMatch = request.method === 'DELETE' && request.url?.match(/^\/memory\/memories\/([0-9a-f-]+)$/i)
       if (deleteMatch) {
         const deleted = await repository.softDelete({ userId, id: deleteMatch[1] })
