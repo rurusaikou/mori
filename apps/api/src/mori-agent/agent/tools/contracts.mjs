@@ -62,7 +62,7 @@ export function adaptPlayMusic(args, state) {
   if (args.releaseFrom || args.releaseTo) filters.push({ field: 'RELEASE_DATE', operator: 'BETWEEN', value: [args.releaseFrom ?? '0001-01-01', args.releaseTo ?? '9999-12-31'] })
   if (args.excludeVersion) filters.push({ field: 'VERSION', operator: 'NEQ', value: args.excludeVersion })
   const preferences = Object.fromEntries(['bpm','energy','danceability','valence','acousticness','instrumentalness'].map(key => [key, args[key] ?? null]))
-  const musicQuery = { entity, scope: { type: args.playlistName ? 'PLAYLIST' : args.libraryOnly ? 'USER_LIBRARY' : 'ALL_ACCESSIBLE', playlistId: null, playlistName: args.playlistName ?? null }, filters, preferences, sort: args.latest ? [{field:'RELEASE_DATE',direction:'DESC'}] : [], exclusions: {uris:[]}, limit: 1 }
+  const musicQuery = { entity, scope: { type: args.playlistName ? 'PLAYLIST' : args.libraryOnly ? 'USER_LIBRARY' : 'ALL_ACCESSIBLE', playlistId: null, playlistName: args.playlistName ?? null }, filters, preferences, sort: args.latest ? [{field:'RELEASE_DATE',direction:'DESC'}] : [], exclusions: {uris:[]}, limit: entity.title ? 1 : 5 } // 委托选歌一次产出队列（首播+续播），指定歌曲只放一首
   const query = Object.values(entity).filter(Boolean).join(' ') || state.userMessage.trim()
   const common = { query, excludeCurrentTrack: args.excludeCurrentTrack === true, task: null, musicQuery }
   return { name, arguments: name === 'search_music' ? {...common, target: entity} : {...common, conditions: {target: entity, features: preferences}, continueSelection: args.continueSelection === true, authorizationSource: args.acceptProposal ? 'ACCEPTED_PROPOSAL' : 'CURRENT_TURN', musicQuery: args.acceptProposal ? null : musicQuery} }

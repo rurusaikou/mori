@@ -62,9 +62,12 @@ export function isMusicFactCorrection(message) {
   return /(?:没有|不是|并非).{0,8}(?:这首歌|这张专辑|她的歌|他的歌)|(?:你|刚才).{0,8}(?:说错|搞错|记错|编错)|(?:歌名|歌手|专辑).{0,6}(?:错了|不对)/u.test(String(message ?? ''))
 }
 
-// Never splice a rejected response: dependent claims can survive without their title.
-// A user-supplied name is conversational context, not verified catalog evidence.
+// 分级兜底：先句级挽救——只删含未核实作品/发行断言的句子，保留其余正常内容，
+// 挽救后复检通过才发出；无可保留内容时才用类型化兜底文案。
+// 不再整段陪葬，也不再无条件道歉“说错歌名”（用户没听见错误时那句只会掐断对话）。
 export function safeMusicFactResponse(response, issue, state) {
+  const salvaged = salvageSentences(response, issue, state)
+  if (salvaged) return salvaged
   if (isMusicFactCorrection(state?.userMessage)) return '你说得对，刚才是我弄错了。'
   const titles = [...new Set(extractWorkTitles(response))].filter((title) => userProvidedTitle(state, title))
   if (titles.length) return `哦，原来你说的是${titles.map((title) => `《${title}》`).join('、')}啊，我跟上了。`
@@ -72,8 +75,8 @@ export function safeMusicFactResponse(response, issue, state) {
   if (issue?.type === 'UNVERIFIED_PERFORMER_RELATION') return '这首歌我还不太确定是谁唱的。'
   // Guard 只撤回错误事实，不能越权重做意图识别，也不能用 Provider
   // 免责声明或“已播放”伪装业务结果。未核实作品只能从本轮候选中撤回。
-  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') return '我刚才说错歌名了，先收回；你接着说。'
-  return '嗯，你接着说，我在听。'
+  if (issue?.type === 'UNVERIFIED_MUSIC_ENTITY') return '这首我还没确认到确切信息，先不乱说。你想听的话我找来放。'
+  return '嗯，我在听。'
 }
 
 // Remove only the exact legacy system-generated suffix, not user messages or
@@ -282,4 +285,20 @@ function ngramSimilarity(left, right) {
   if (!a.size || !b.size) return 0
   const overlap = [...a].filter((gram) => b.has(gram)).length
   return overlap / new Set([...a, ...b]).size
+}
+
+function salvageSentences(response, issue, state) {
+  const sentences = String(response ?? '').split(/(?<=[。！？!?\n])/u).map((item) => item.trim()).filter(Boolean)
+  if (sentences.length < 2) return null
+  const badTitles = new Set(issue?.titles ?? [])
+  // 只挽救首个问题句之前的前缀：问题句之后的句子可能依赖被删作品，
+  // 用结构位置判断，不维护指代词表。
+  const kept = []
+  for (const sentence of sentences) {
+    if ([...badTitles].some((title) => sentence.includes(title)) || musicFactIssue(sentence, state)) break
+    kept.push(sentence)
+  }
+  if (!kept.length || kept.length === sentences.length) return null
+  const salvaged = kept.join('')
+  return musicFactIssue(salvaged, state) ? null : salvaged
 }
