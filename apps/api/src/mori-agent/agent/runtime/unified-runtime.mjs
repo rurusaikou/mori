@@ -348,8 +348,29 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       if (!firstResponse.toolCalls.length) capabilityObservation(logRun, 'DEBUG', 'agent_music_fact_validation', { phase: 'direct_response', evidence: musicTitleEvidence(firstResponse.content, state.agentState), issue: knowledgeIssue, checkedFallback: firstResponse.decisionType === 'SAFE_FALLBACK' })
       const recovered = !playbackIssue && !correction && knowledgeIssue ? await recoverMusicGrounding({ issue: knowledgeIssue, state: state.agentState, lookup: options.musicKnowledgeLookup, onLookup: () => { logRun.musicKnowledgeLookupCount += 1 } }) : null
       if (recovered) capabilityStage(logRun, 'agent_music_grounding_recovered', { response: recovered })
+      // 事实修复环节：事实门触发且知识恢复失败时，给模型一次重写机会。
+      // 只在最差情况付延迟；重写仍不干净则落回分级兜底。MORI_FACT_REPAIR=off 关闭。
+      let repaired = null
+      if (!playbackIssue && !correction && knowledgeIssue && !recovered && process.env.MORI_FACT_REPAIR !== 'off') {
+        const salvage = safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState)
+        const salvageIsFallback = salvage.startsWith('这首我还没确认') || salvage.startsWith('这个消息我还不清楚') || salvage.startsWith('这首歌我还不太确定')
+        if (salvageIsFallback) {
+          capabilityStage(logRun, 'agent_fact_repair_started', { issue: knowledgeIssue.type })
+          const repairAttempt = await attemptDecision({
+            messages: [...state.messages,
+              { role: 'assistant', content: firstResponse.content },
+              { role: 'user', content: '你刚才的回复提到了未经核实的音乐信息。请重写：保留原本的情绪承接和对话意图，不提任何具体歌名、歌手作品或发行信息，不道歉，不解释。只输出重写后的回复。' }],
+            tools: [], toolChoice: 'none', maxTokens: 300, signal,
+          }, 'fact_repair')
+          const candidate = repairAttempt.response.content?.trim()
+          if (candidate && !repairAttempt.response.toolCalls?.length
+            && !musicFactIssue(candidate, state.agentState) && !playbackFactIssue(candidate, state.agentState)
+            && !containsProtocolOutput(candidate)) repaired = candidate
+          capabilityStage(logRun, 'agent_fact_repair_completed', { repaired: Boolean(repaired) })
+        }
+      }
       const groundedDirectResponse = playbackIssue ? safePlaybackFallback(playbackIssue)
-        : knowledgeIssue ? (recovered ?? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability))
+        : knowledgeIssue ? (recovered ?? repaired ?? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability))
           : correction && !firstResponse.content.trim() ? safeMusicCorrectionResponse()
             : firstResponse.content
       const directResponse = safePublicReply(groundedDirectResponse)
