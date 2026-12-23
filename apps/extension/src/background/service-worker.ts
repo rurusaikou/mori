@@ -5,7 +5,7 @@
  */
 import { getCompanionData, saveMusicMemory, sendCompanionMessage } from '../companion/companion-service'
 import type { ConversationMessage } from '@mori/domain'
-import { syncListeningTransition } from '../companion/memory-client'
+import { confirmPendingMemory, deletePendingMemory, listPendingMemories, syncListeningTransition } from '../companion/memory-client'
 import type { RuntimeRequest, RuntimeResponse, TabMessage } from '../shared/messages'
 import { broadcastTabMessage } from '../shared/tab-messaging'
 import { extensionStorage } from '../storage/extension-storage'
@@ -155,6 +155,14 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
       }
       case 'MORI_GET_MUSIC_PREFERENCE':
         return getMusicPreferenceState()
+      case 'MORI_GET_PENDING_MEMORIES':
+        return { memories: await listPendingMemories() }
+      case 'MORI_CONFIRM_MEMORY':
+        await confirmPendingMemory(message.id)
+        return { memories: await listPendingMemories() }
+      case 'MORI_DELETE_MEMORY':
+        await deletePendingMemory(message.id)
+        return { memories: await listPendingMemories() }
       case 'MORI_ANALYZE_MUSIC_PREFERENCE':
         // Sampling and metadata analysis can outlive a content-script message channel. Start the
         // singleton task here and let the UI read progress through short status requests.

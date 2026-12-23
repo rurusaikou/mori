@@ -1,4 +1,3 @@
-import { structuredDecisionRequest, decodeStructuredDecision } from '../decision/structured-decision.mjs'
 import { runUnifiedModelAttempt } from '../../infrastructure/model-attempt.mjs'
 import { safePublicReply, emitVerifiedText } from '../../response/delivery/public-response.mjs'
 import { TOOL_PARAMETERS, COMPACT_MUSIC_TOOL_PARAMETERS, PLAY_PARAMETERS, adaptPlayMusic } from '../tools/contracts.mjs'
@@ -27,15 +26,69 @@ import { isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionRe
 import { normalizeConditions, recordFeedback } from '../../music/catalog/music-request.mjs'
 import { createAgentState } from '../state/state.mjs'
 import { clientAction, completeRun, createRuntimeTools, prepareRelevantMemory, safeToolResponse, validateRuntimeOptions } from './runtime-support.mjs'
+import { routeByRules } from './router-rules.mjs'
 
 const value = () => Annotation()
 const UnifiedState = Annotation.Root({
   input: value(), runId: value(), started: value(), agentState: value(), context: value(), messages: value(),
-  toolDefinitions: value(), firstResponse: value(), toolResult: value(), action: value(), proposal: value(), finalResponse: value(), model: value(), tokenUsage: value(),
+  toolDefinitions: value(), firstResponse: value(), toolResult: value(), action: value(), proposal: value(), finalResponse: value(), model: value(), tokenUsage: value(), routerDone: value(),
   trace: Annotation({ reducer: (current, update) => [...current, ...update], default: () => [] }),
 })
 
+/**
+ * 迁移第 1 步（图骨架）：LangGraph Runtime 与 Unified 共用同一组节点实现，
+ * 区别只在图的生命周期——LangGraph 版在 Agent 创建时编译一次，逐轮依赖
+ * （logRun、流式回调、取消信号）经 RunnableConfig.configurable 注入，
+ * 不再每轮重建 StateGraph。后续迁移步骤（真流式、原生 tool calling、
+ * router）只改节点，拓扑与开关保持不变；评估放行后删除 Unified 入口。
+ *
+ * 整轮 deadline 统一 25 秒（2026-12-23 拍板，不区分冷/热启动），
+ * 可用 options.deadlineMs 或 MORI_AGENT_DEADLINE_MS 覆盖，设 0 关闭。
+ * deadline 信号与调用方信号合并后传给节点，LLM fetch 与后续节点共用。
+ */
+export const DEFAULT_AGENT_DEADLINE_MS = 25_000
+
+function compileMoriGraph() {
+  // 节点是稳定包装器：真实实现逐轮经 configurable.nodes 注入，
+  // 因此图拓扑只需编译一次，逐轮状态不进闭包。
+  const delegate = (name) => (state, config) => {
+    // 不响应取消信号的节点（记忆召回、Tool）靠节点边界检查兜底，
+    // 整轮超支最多多跑一个节点，不会无限堆叠。
+    if (config.configurable.signal?.aborted) throw config.configurable.signal.reason ?? new Error('aborted')
+    return config.configurable.nodes[name](state)
+  }
+  return new StateGraph(UnifiedState)
+    .addNode('router', delegate('router'))
+    .addNode('prepare_context', delegate('context'))
+    .addNode('agent', delegate('agent'))
+    .addNode('tool', delegate('tool'))
+    .addNode('final_response', delegate('finalResponse'))
+    .addEdge(START, 'router')
+    .addConditionalEdges('router', (state) => state.routerDone ? END : 'prepare_context', ['prepare_context', END])
+    .addEdge('prepare_context', 'agent')
+    .addConditionalEdges('agent', routeAfterAgent, ['tool', END])
+    .addConditionalEdges('tool', routeAfterTool, ['final_response', END])
+    .addEdge('final_response', END)
+    .compile()
+}
+
+function resolveDeadlineMs(options) {
+  const configured = options.deadlineMs ?? process.env.MORI_AGENT_DEADLINE_MS
+  if (configured === undefined || configured === null || configured === '') return DEFAULT_AGENT_DEADLINE_MS
+  const value = Number(configured)
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_AGENT_DEADLINE_MS
+}
+
+export function createLangGraphMoriAgent(agentLlm, options = {}) {
+  return createGraphAgent(agentLlm, options, compileMoriGraph())
+}
+
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
+  // 迁移期保留：每轮编译，与 LangGraph 版行为一致，仅作对照与回退。
+  return createGraphAgent(agentLlm, options, null)
+}
+
+function createGraphAgent(agentLlm, options, precompiledGraph) {
   if (typeof agentLlm !== 'function') throw new Error('Unified Runtime 需要 Agent LLM Transport')
   return {
     async execute(input, correlation = {}) {
@@ -48,23 +101,24 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
         observabilityMode: observabilityMode(options.observabilityMode), timings: {}, musicKnowledgeLookupCount: 0,
       }
       let latest = { input, runId, started, trace: [] }
+      const deadlineMs = resolveDeadlineMs(options)
+      const deadlineSignal = deadlineMs > 0 ? AbortSignal.timeout(deadlineMs) : null
+      const signal = deadlineSignal && correlation.signal
+        ? AbortSignal.any([correlation.signal, deadlineSignal])
+        : deadlineSignal ?? correlation.signal
       try {
-        const nodes = createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent: correlation.onStreamEvent, signal: correlation.signal })
-        const graph = new StateGraph(UnifiedState)
-          .addNode('prepare_context', nodes.context)
-          .addNode('agent', nodes.agent)
-          .addNode('tool', nodes.tool)
-          .addNode('final_response', nodes.finalResponse)
-          .addEdge(START, 'prepare_context')
-          .addEdge('prepare_context', 'agent')
-          .addConditionalEdges('agent', routeAfterAgent, ['tool', END])
-          .addConditionalEdges('tool', routeAfterTool, ['final_response', END])
-          .addEdge('final_response', END)
-          .compile()
-        for await (const state of await graph.stream(latest, { streamMode: 'values' })) latest = state
+        const nodes = createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent: correlation.onStreamEvent, signal })
+        const graph = precompiledGraph ?? compileMoriGraph()
+        for await (const state of await graph.stream(latest, {
+          streamMode: 'values',
+          configurable: { nodes, signal },
+        })) latest = state
         return completeRun(logRun, runId, started, latest.model, latest.tokenUsage, latest.finalResponse, latest.trace, latest.action, latest.context)
       } catch (cause) {
-        const error = cause instanceof Error ? cause.message : String(cause)
+        const deadlineExceeded = deadlineSignal?.aborted && !correlation.signal?.aborted
+        const error = deadlineExceeded
+          ? `整轮处理超过 ${deadlineMs}ms deadline`
+          : cause instanceof Error ? cause.message : String(cause)
         const trace = [...(latest.trace ?? []), agentStep(runId, 'ERROR', { error })]
         const meta = { runId, version: MORI_AGENT_PROMPT_VERSION, model: logRun.model, latency: Date.now() - started, modelCalls: logRun.modelCalls ?? 0 }
         capabilityStage(logRun, 'agent_error', { error })
@@ -78,7 +132,8 @@ export function createUnifiedMoriAgent(agentLlm, options = {}) {
 
 function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }) {
   const { musicSearchMode } = validateRuntimeOptions(options)
-  const musicToolSchemaMode = ['flat','compact'].includes(options.musicToolSchemaMode) ? options.musicToolSchemaMode : 'legacy'
+  // Tool 定型：默认 flat（play_music 统一入口）；compact/legacy 仅供评估对照。
+  const musicToolSchemaMode = ['compact','legacy'].includes(options.musicToolSchemaMode) ? options.musicToolSchemaMode : 'flat'
   let safeTools = {}
   // Trace is returned for programmatic diagnosis. Capability logs already have explicit,
   // summarized stages for these nodes; mirroring every Trace step produced duplicate empty-looking
@@ -86,6 +141,33 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
   const traceStep = (state, type, data) => agentStep(state.runId, type, data)
 
   return {
+    async router(state) {
+      const routed = routeByRules(state.input)
+      if (!routed) return { routerDone: false }
+      const agentState = createAgentState(state.input)
+      const conversationState = routed.clearProposal
+        ? { ...agentState.conversationState, pendingProposal: null }
+        : agentState.conversationState
+      capabilityStage(logRun, 'agent_router_direct', { kind: routed.kind, actionType: routed.action?.type ?? 'direct_response' })
+      if (!routed.action) onStreamEvent?.({ type: 'delta', text: routed.finalResponse })
+      else onStreamEvent?.({ type: 'tool_start', name: routed.kind })
+      return {
+        routerDone: true,
+        action: routed.action ? { ...routed.action, actionId: randomUUID() } : null,
+        finalResponse: routed.finalResponse,
+        model: 'router-rules',
+        tokenUsage: null,
+        context: {
+          targetTrack: agentState.conversationFocus ?? agentState.currentTrack,
+          trackResolution: { source: 'ROUTER', confidence: 1, resolved: true, referenceType: null },
+          playbackState: agentState.playbackState,
+          conversationState,
+          relevantMemory: { query: '', matches: [], source: 'ROUTER' },
+        },
+        trace: [traceStep(state, 'ROUTER_DIRECT', { kind: routed.kind })],
+      }
+    },
+
     async context(state) {
       const contextStartedAt = Date.now()
       const agentState = createAgentState(state.input)
@@ -191,27 +273,18 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
     },
 
     async agent(state) {
-      const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: agentLlm.supportsStructuredDecision === true ? 900 : 500, signal }
-      const structured = agentLlm.supportsStructuredDecision === true
+      const initialRequest = { messages: state.messages, tools: state.toolDefinitions, toolChoice: 'auto', maxTokens: 500, signal }
       const attemptDecision = async (request, phase) => {
-        const attempt = await runUnifiedModelAttempt({ agentLlm, request: structured ? structuredDecisionRequest(request) : request, onStreamEvent, logRun, phase })
-        if (structured) {
-          attempt.response = decodeStructuredDecision(attempt.response, state.toolDefinitions)
-          capabilityStage(logRun, 'agent_semantic_decision', {decision:attempt.response.semanticDecision ?? null, error:attempt.response.decisionError ?? null})
-        }
-        return attempt
+        // 原生 tool calling：模型直接回复或发 Tool Call，不再有结构化决策 JSON。
+        return runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase,
+          validateText: (text) => containsProtocolOutput(text) || playbackFactIssue(text, state.agentState) || musicFactIssue(text, state.agentState) })
       }
       const initialAttempt = await attemptDecision(initialRequest, 'initial')
 
       let selectedAttempt = initialAttempt
       let firstResponse = decisionResponse(initialAttempt.response)
       let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
-      const checkDirectDecision = (response, contract) => {
-        if (!structured || !contract.valid || response.toolCalls.length) return contract
-        const issue = playbackFactIssue(response.content, state.agentState)
-        return issue ? { valid: false, reason: 'UNSUPPORTED_PLAYBACK_CLAIM' } : contract
-      }
-      contract = checkDirectDecision(firstResponse, contract)
+      const checkDirectDecision = (response, contract) => contract
       const attempts = [attemptLogData(initialAttempt, contract)]
 
       // 只有完全没有 Action 候选时才允许重试。Schema 非法的 Tool Call 虽未执行，
@@ -228,7 +301,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           retryMessageCount: retryMessages.length,
           initialPromptChars: promptChars(state.messages), retryPromptChars: promptChars(retryMessages),
         })
-        const retryRequest = { ...initialRequest, messages: structured ? [{...state.messages[0], content: state.messages[0].content + "\nPrevious decision rejected: " + (initialAttempt.response.decisionError ?? contract.reason) + ". Re-evaluate the latest user goal and return a valid decision."}, ...state.messages.slice(1)] : retryMessages }
+        const retryRequest = { ...initialRequest, messages: retryMessages }
         const retryAttempt = await attemptDecision(retryRequest, 'decision_retry')
         const retryResponse = decisionResponse(retryAttempt.response)
         const retryContract = checkDirectDecision(retryResponse, validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode))
@@ -260,10 +333,6 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         const adapted = adaptPlayMusic(original.arguments, state.agentState)
         capabilityObservation(logRun, 'DEBUG', 'agent_tool_arguments_adapted', { original, adapted })
         firstResponse = { ...firstResponse, toolCalls: [{ ...original, ...adapted }] }
-      }
-      const semantic = selectedAttempt.response.semanticDecision
-      if (contract.valid && semantic?.goal === 'music_action') {
-        state.context = { ...state.context, conversationState: { ...state.context.conversationState, musicTask: { request: state.agentState.userMessage, target: semantic.arguments, status: semantic.route === 'execute' ? 'REQUESTED' : 'UNRESOLVED' } } }
       }
       const decisionView = describeUnifiedDecision(firstResponse, state.agentState)
       capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
@@ -313,7 +382,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         decisionType: firstResponse.decisionType,
         selectedTool: firstResponse.toolCalls[0]?.name ?? null,
         actionStatus: firstResponse.toolCalls.length ? 'DECIDED' : 'NOT_REQUESTED',
-        userTaskStatus: !contract.valid || playbackIssue ? 'FAILED' : firstResponse.toolCalls.length ? 'PENDING' : selectedAttempt.response.semanticDecision?.route === 'clarify' ? 'UNRESOLVED' : 'NOT_APPLICABLE',
+        userTaskStatus: !contract.valid || playbackIssue ? 'FAILED' : firstResponse.toolCalls.length ? 'PENDING' : 'NOT_APPLICABLE',
         knowledgeProviderAvailable: options.musicKnowledgeLookup?.availability?.available ?? null,
         fallbackApplied: firstResponse.decisionType === 'SAFE_FALLBACK' || Boolean(correction || playbackIssue || knowledgeIssue),
         contentLength: firstResponse.content.length,
@@ -352,7 +421,6 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
     async tool(state) {
       const toolStartedAt = Date.now()
       const calls = state.firstResponse.toolCalls
-      onStreamEvent?.({ type: 'reset' })
       onStreamEvent?.({ type: 'tool_start', name: calls[0]?.name ?? 'tool' })
       const observations = []
       let action = null
@@ -612,17 +680,20 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           : { apiStyle: 'injected_transport', endpoint: null, body: { messages: request.messages, tools: [], toolChoice: request.toolChoice, maxTokens: request.maxTokens } }
         capabilityObservation(logRun, 'TRACE', 'agent_model_request_snapshot', { phase: 'read_only_tool_final_response', modelCall: logRun.modelCalls, request: requestSnapshot })
       }
-      // 读取结果可能包含外部音乐事实，必须等完整回复通过事实门后再一次性发出；
-      // 这里仍记录真实 TTFT，但不把未经校验的 delta 提前展示给用户。
+      // 真流式转发收尾文本；完整回复仍过事实门，校验改写时 emitVerifiedText
+      // 用 reset 纠正（低频），常态下已转发文本与最终文本一致、无清屏。
+      const forwardedFinalChunks = []
       const response = typeof agentLlm.stream === 'function' && onStreamEvent
         ? await agentLlm.stream(request, (event) => {
           if (event.type === 'text_delta') {
-            if (firstDeltaAt === null) {
+            if (firstDeltaAt === null && event.delta.trim()) {
               firstDeltaAt = Date.now()
               capabilityStage(logRun, 'agent_unified_first_delta', {
                 phase: 'read_only_tool_final_response', ttftMs: firstDeltaAt - modelStartedAt,
               })
             }
+            forwardedFinalChunks.push(event.delta)
+            onStreamEvent({ type: 'delta', text: event.delta })
           }
         })
         : await agentLlm(request)
@@ -674,9 +745,8 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         durationMs: postprocessingMs,
         ...(logRun.observabilityMode === 'TRACE' ? { before: final.content, after: finalResponse } : { beforeChars: final.content.length, afterChars: finalResponse.length }),
       })
-      // 读取型 Tool 的收尾文本可能重新引入 Tool Result 不支持的音乐事实。先完整校验，
-      // 再一次性发出，避免用户先看到错误内容、随后又被 reset。
-      emitVerifiedText(onStreamEvent, [], finalResponse)
+      // 事实门校验后的收尾：与已转发文本一致则什么都不发，改写过才 reset 纠正。
+      emitVerifiedText(onStreamEvent, forwardedFinalChunks, finalResponse)
       capabilityStage(logRun, 'agent_flow_result', { status: 'READ_TOOL_COMPLETED', response: finalResponse })
       const tokenUsage = mergeAgentUsage(state.tokenUsage, response.tokenUsage)
       capabilityStage(logRun, 'agent_unified_final_response', {

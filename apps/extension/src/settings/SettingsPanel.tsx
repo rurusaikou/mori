@@ -4,7 +4,8 @@
  * 输出：设置面板 React UI；不直接修改 OAuth 或 Host 技术配置。
  */
 import type { MusicPreferenceAnalysisState, MusicPreferenceProfile } from '@mori/domain'
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import type { PendingMemory } from '../companion/memory-client'
 import { MusicPreferencePanel } from './MusicPreferencePanel'
 import type { MusicPreferenceView } from './MusicPreferencePanel'
 
@@ -16,9 +17,12 @@ type Props = {
   preferenceView: MusicPreferenceView
   onOpenPreference: () => void
   onPreferenceViewChange: (view: MusicPreferenceView) => void
+  getPendingMemories: () => Promise<PendingMemory[]>
+  confirmMemory: (id: string) => Promise<PendingMemory[]>
+  deleteMemory: (id: string) => Promise<PendingMemory[]>
 }
 
-export function SettingsPanel({ spotifyConnected, getMusicPreference, analyzeMusicPreference, view, preferenceView, onOpenPreference, onPreferenceViewChange }: Props) {
+export function SettingsPanel({ spotifyConnected, getMusicPreference, analyzeMusicPreference, view, preferenceView, onOpenPreference, onPreferenceViewChange, getPendingMemories, confirmMemory, deleteMemory }: Props) {
   const spotifyStatus = spotifyConnected ? '已连接' : '尚未连接'
 
   if (view === 'preference') return <MusicPreferencePanel getState={getMusicPreference} analyze={analyzeMusicPreference} view={preferenceView} onViewChange={onPreferenceViewChange} />
@@ -29,8 +33,8 @@ export function SettingsPanel({ spotifyConnected, getMusicPreference, analyzeMus
       <SettingsRow title="音乐品味" description="分析节奏、能量、律动与声音质感" onClick={onOpenPreference} />
     </SettingsGroup>
     <SettingsGroup title="数据与隐私">
+      <PendingMemories getPendingMemories={getPendingMemories} confirmMemory={confirmMemory} deleteMemory={deleteMemory} />
       <SettingsRow title="数据管理" description="查看、导出或删除 Mori 数据" planned />
-      <SettingsRow title="音乐瞬间" description="管理 Mori 替你保存的音乐记忆" planned />
     </SettingsGroup>
     <SettingsGroup title="关于">
       <SettingsRow title="Mori" description="浏览器里的 AI 音乐知音伙伴" />
@@ -48,4 +52,29 @@ function SettingsRow({ title, description, planned = false, onClick }: { title: 
     {planned ? <span className="settings-badge">规划中</span> : onClick ? <span className="settings-chevron">›</span> : null}
   </>
   return onClick ? <button type="button" className="settings-row settings-row-button" onClick={onClick}>{content}</button> : <div className="settings-row">{content}</div>
+}
+
+// candidate 记忆确认区：Mori 对话中从不主动问，只在这里由用户确认或删除。
+function PendingMemories({ getPendingMemories, confirmMemory, deleteMemory }: Pick<Props, 'getPendingMemories' | 'confirmMemory' | 'deleteMemory'>) {
+  const [memories, setMemories] = useState<PendingMemory[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    getPendingMemories()
+      .then((items) => { if (!cancelled) setMemories(items) })
+      .catch(() => { if (!cancelled) { setMemories([]); setError('暂时连不上记忆服务') } })
+    return () => { cancelled = true }
+  }, [getPendingMemories])
+  if (memories === null) return <SettingsRow title="待确认记忆" description="加载中…" />
+  if (!memories.length) return <SettingsRow title="待确认记忆" description={error || '没有待确认的记忆'} />
+  return <div>
+    <SettingsRow title="待确认记忆" description={`${memories.length} 条等你确认，确认后 Mori 才会当作事实使用`} />
+    {memories.map((memory) => <div key={memory.id} className="settings-row">
+      <span><strong>{memory.content}</strong></span>
+      <span>
+        <button type="button" onClick={() => void confirmMemory(memory.id).then(setMemories)}>确认</button>
+        <button type="button" onClick={() => void deleteMemory(memory.id).then(setMemories)}>删除</button>
+      </span>
+    </div>)}
+  </div>
 }

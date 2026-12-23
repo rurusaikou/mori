@@ -74,7 +74,11 @@ export function validateDecisionContract(response, completion = null, definition
     if (!KNOWN_TOOL_NAMES.has(call.name)) return { valid: false, reason: 'UNKNOWN_TOOL' }
     if (!call.arguments || typeof call.arguments !== 'object' || Array.isArray(call.arguments)) return { valid: false, reason: 'INVALID_TOOL_ARGUMENTS' }
     const definition = definitions.find((tool) => tool.name === call.name)
-    if (mode !== 'legacy' && (!definition || !matchesSchema(call.arguments, definition.parameters))) return { valid: false, reason: 'INVALID_TOOL_SCHEMA', details: { tool: call.name, arguments: call.arguments, errors: schemaErrors(call.arguments, definition?.parameters) } }
+    // flat 模式只广告 play_music，但 search/recommend 仍是已知执行入口，
+    // 用其静态参数契约校验；authorizationQuote 是 Policy 证据字段，不进模型 Schema。
+    const parameters = definition?.parameters ?? TOOL_PARAMETERS[call.name]
+    const { authorizationQuote, ...schemaArguments } = call.arguments
+    if (mode !== 'legacy' && (!parameters || !matchesSchema(schemaArguments, parameters))) return { valid: false, reason: 'INVALID_TOOL_SCHEMA', details: { tool: call.name, arguments: call.arguments, errors: schemaErrors(schemaArguments, parameters) } }
     return { valid: true, reason: null }
   }
   if (response.decisionType === 'DIRECT_RESPONSE') return { valid: true, reason: null }

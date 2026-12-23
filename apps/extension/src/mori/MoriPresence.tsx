@@ -9,6 +9,7 @@ import { MiniPlayer, PlayerCard } from '../player/PlayerCard'
 import { INITIAL_PLAYBACK_STATE, type ConversationMessage, type MusicMemory, type MusicMomentInput, type MusicPlaylist, type MusicPreferenceAnalysisState, type MusicTrack, type PlaybackMode, type PlaybackState } from '@mori/domain'
 import type { TabMessage } from '../shared/messages'
 import { sendRuntimeRequest } from '../shared/runtime-client'
+import type { PendingMemory } from '../companion/memory-client'
 
 type DragState = { id: number; startX: number; startY: number; left: number; top: number; moved: boolean }
 type PanelMode = 'closed' | 'mini' | 'full'
@@ -62,10 +63,15 @@ export function MoriPresence() {
         setChatStream((current) => {
           const base = current?.requestId === message.requestId ? current : { requestId: message.requestId, active: true, text: '', visibleText: '' }
           if (message.phase === 'complete') return { ...base, active: false, toolName: undefined }
-          if (message.phase === 'reset' || message.phase === 'tool_start' || message.phase === 'started') {
-            return { ...base, active: true, text: '', visibleText: '', toolName: message.phase === 'tool_start' ? message.toolName : undefined }
+          if (message.phase === 'reset' || message.phase === 'started') {
+            return { ...base, active: true, text: '', visibleText: '', toolName: undefined }
           }
-          if (message.phase === 'delta') return { ...base, active: true, text: `${base.text}${message.text ?? ''}`, toolName: undefined }
+          // tool_start 只是状态提示，不清掉已流式显示的文本。
+          if (message.phase === 'tool_start') return { ...base, active: true, toolName: message.toolName }
+          if (message.phase === 'delta') {
+            const text = `${base.text}${message.text ?? ''}`
+            return { ...base, active: true, text, visibleText: text, toolName: undefined }
+          }
           return base
         })
       }
@@ -76,20 +82,8 @@ export function MoriPresence() {
 
   useEffect(() => {
     if (!chatStream) return
-    if (chatStream.visibleText.length < chatStream.text.length) {
-      // Provider delta sizes are transport details: one delta may contain a whole sentence.
-      // Consume the accumulated target one Unicode code point at a time so visual streaming is
-      // stable across local/cloud models without delaying the network reader.
-      const timer = window.setTimeout(() => setChatStream((current) => {
-        if (!current || current.requestId !== chatStream.requestId) return current
-        const visibleLength = Array.from(current.visibleText).length
-        const target = Array.from(current.text)
-        return { ...current, visibleText: target.slice(0, visibleLength + 1).join('') }
-      }), 24)
-      return () => window.clearTimeout(timer)
-    }
-    // Keep the streamed bubble until every buffered character was painted. The persisted Mori
-    // message is already stored underneath and becomes visible only after this hand-off.
+    // 真流式：delta 到达即显示，不再逐字揭示拖慢体感。
+    // 流结束且文本已完整显示后，短暂保留气泡再交给已持久化的消息。
     if (!chatStream.active && chatStream.visibleText === chatStream.text) {
       const timer = window.setTimeout(() => setChatStream((current) => current?.requestId === chatStream.requestId ? null : current), 80)
       return () => window.clearTimeout(timer)
@@ -273,7 +267,10 @@ export function MoriPresence() {
     {panelMode !== 'closed' && <div ref={panelRef} className="panel-positioner" style={panelStyle ?? { visibility: 'hidden' }}>
       {panelMode === 'mini'
         ? <MiniPlayer playback={playback} onToggle={togglePlayback} onCommand={command} onSeek={seekPlayback} onSaveMemory={saveMemory} onOpenSettings={() => { setSettingsOpen(true); setPanelMode('full') }} onExpand={() => { setSettingsOpen(false); setPanelMode('full') }} />
-        : <PlayerCard playback={playback} spotifyConnected={spotifyConnected} messages={messages} memories={memories} chatStream={chatStream} settingsOpen={settingsOpen} onOpenSettings={() => setSettingsOpen(true)} onCloseSettings={() => setSettingsOpen(false)} onCollapse={collapsePanel} onToggle={togglePlayback} onCommand={command} onSeek={seekPlayback} onSetPlaybackMode={setPlaybackMode} onSend={send} onSaveMemory={saveMemory} onGetPlaylists={getPlaylists} onHasLibraryCache={hasLibraryCache} onRefreshLibrary={refreshLibrary} onGetPlaylistTracks={getPlaylistTracks} onPlayUri={playUri} onGetMusicPreference={getMusicPreference} onAnalyzeMusicPreference={analyzeMusicPreference} />}
+        : <PlayerCard playback={playback} spotifyConnected={spotifyConnected} messages={messages} memories={memories} chatStream={chatStream} settingsOpen={settingsOpen} onOpenSettings={() => setSettingsOpen(true)} onCloseSettings={() => setSettingsOpen(false)} onCollapse={collapsePanel} onToggle={togglePlayback} onCommand={command} onSeek={seekPlayback} onSetPlaybackMode={setPlaybackMode} onSend={send} onSaveMemory={saveMemory} onGetPlaylists={getPlaylists} onHasLibraryCache={hasLibraryCache} onRefreshLibrary={refreshLibrary} onGetPlaylistTracks={getPlaylistTracks} onPlayUri={playUri} onGetMusicPreference={getMusicPreference} onAnalyzeMusicPreference={analyzeMusicPreference}
+        onGetPendingMemories={async () => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_GET_PENDING_MEMORIES' })).memories}
+        onConfirmMemory={async (id) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_CONFIRM_MEMORY', id })).memories}
+        onDeleteMemory={async (id) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_DELETE_MEMORY', id })).memories} />}
     </div>}
   </div>
 }

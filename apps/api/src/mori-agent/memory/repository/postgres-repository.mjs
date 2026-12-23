@@ -168,9 +168,12 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
         await client.query('ROLLBACK'); throw error
       } finally { client.release() }
     },
-    async retrieveRelevant({ userId, query, trackUri = null, trackTitle = null, trackArtist = null, limit = 20 }) {
+    async retrieveRelevant({ userId, query, trackUri = null, trackTitle = null, trackArtist = null, limit = 20, includeCandidates = false }) {
       required(userId, 'userId'); required(query, 'query')
       const boundedLimit = Math.max(1, Math.min(Number(limit) || 20, 50))
+      // 混合召回：Embedding 语义分与关键词/曲目身份分融合排序。
+      // candidate 默认隔离（不进对话 Context），仅抽取去重等内部路径显式包含。
+      const vector = await optionalEmbedding(embeddingProvider, query, logError)
       const result = await pool.query(`
         SELECT m.id,m.kind,m.content,m.status,m.confidence,m.source,m.track_uri,m.track_title,m.track_artist,m.mood,m.tags,m.created_at,
           CASE WHEN m.track_uri=$2 THEN 1
@@ -179,22 +182,27 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
           CASE WHEN m.track_uri=$2 THEN 'TRACK_URI'
             WHEN ($3::text IS NOT NULL AND lower(m.track_title)=lower($3)) OR ($4::text IS NOT NULL AND lower(m.track_artist)=lower($4)) THEN 'TRACK_IDENTITY'
             ELSE 'KEYWORD' END AS match_reason,
-          0::double precision AS semantic_score, evidence.items AS evidence
+          CASE WHEN $7::vector IS NULL OR m.embedding IS NULL THEN 0
+            ELSE GREATEST(0, 1 - (m.embedding <=> $7::vector)) END AS semantic_score,
+          evidence.items AS evidence
         FROM agent_memories m
         LEFT JOIN LATERAL (
           SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.evidence_type,'content',e.content,'occurredAt',e.occurred_at) ORDER BY e.occurred_at) AS items
           FROM memory_evidence e WHERE e.user_id=m.user_id AND e.memory_id=m.id
         ) evidence ON true
-        WHERE m.user_id=$1 AND m.status IN ('candidate','confirmed')
+        WHERE m.user_id=$1 AND (m.status='confirmed' OR ($8 AND m.status='candidate'))
           AND (($2::text IS NOT NULL AND m.track_uri=$2)
             OR ($3::text IS NOT NULL AND lower(m.track_title)=lower($3))
             OR ($4::text IS NOT NULL AND lower(m.track_artist)=lower($4))
-            OR m.content % $5 OR m.content ILIKE '%' || $5 || '%')
+            OR m.content % $5 OR m.content ILIKE '%' || $5 || '%'
+            OR ($7::vector IS NOT NULL AND m.embedding IS NOT NULL AND (1 - (m.embedding <=> $7::vector)) > 0.35))
         ORDER BY CASE WHEN m.track_uri=$2 THEN 0
           WHEN ($3::text IS NOT NULL AND lower(m.track_title)=lower($3)) OR ($4::text IS NOT NULL AND lower(m.track_artist)=lower($4)) THEN 1
-          ELSE 2 END, keyword_score DESC, m.updated_at DESC
+          ELSE 2 END,
+          (0.6 * CASE WHEN $7::vector IS NULL OR m.embedding IS NULL THEN 0 ELSE GREATEST(0, 1 - (m.embedding <=> $7::vector)) END
+           + 0.4 * similarity(m.content,$5)) DESC, m.updated_at DESC
         LIMIT $6
-      `, [userId, trackUri, trackTitle, trackArtist, query, boundedLimit])
+      `, [userId, trackUri, trackTitle, trackArtist, query, boundedLimit, vector ? vectorLiteral(vector) : null, includeCandidates])
       return result.rows.map(memoryRow)
     },
     async listActiveMusicFacts({ userId, trackUri = null, limit = 20 }) {
@@ -214,7 +222,7 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
       const factRows = await pool.query(`
         SELECT id,content,status,confidence,tags,created_at
         FROM agent_memories
-        WHERE user_id=$1 AND kind='preference' AND source='user_statement' AND status IN ('candidate','confirmed')
+        WHERE user_id=$1 AND kind='preference' AND source='user_statement' AND status='confirmed'
         ORDER BY updated_at DESC
       `, [userId])
       const profile = consolidateTasteProfile(factRows.rows, iso(updatedAt, 'updatedAt'))
@@ -330,7 +338,7 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
               SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.evidence_type,'content',e.content,'occurredAt',e.occurred_at) ORDER BY e.occurred_at) AS items
               FROM memory_evidence e WHERE e.user_id=m.user_id AND e.memory_id=m.id
             ) evidence ON true
-            WHERE m.user_id = $1 AND m.status IN ('candidate','confirmed')
+            WHERE m.user_id = $1 AND m.status = 'confirmed'
             ORDER BY (0.75 * CASE WHEN m.embedding IS NULL THEN 0 ELSE GREATEST(0, 1 - (m.embedding <=> $2::vector)) END + 0.25 * similarity(m.content, $3)) DESC, m.updated_at DESC
             LIMIT $4
           `, [userId, vectorLiteral(vector), query, boundedLimit])
@@ -342,7 +350,7 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
               SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.evidence_type,'content',e.content,'occurredAt',e.occurred_at) ORDER BY e.occurred_at) AS items
               FROM memory_evidence e WHERE e.user_id=m.user_id AND e.memory_id=m.id
             ) evidence ON true
-            WHERE m.user_id = $1 AND m.status IN ('candidate','confirmed')
+            WHERE m.user_id = $1 AND m.status = 'confirmed'
               AND (m.content % $2 OR m.content ILIKE '%' || $2 || '%')
             ORDER BY similarity(m.content, $2) DESC, m.updated_at DESC
             LIMIT $3

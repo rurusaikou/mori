@@ -102,12 +102,17 @@ tail -f apps/api/logs/capability_trace_$(date +%F).log
 
 Agent 一次最多执行一个 Tool；Moment 始终是用户操作，不是 Tool。正式上下文、播放动作校验、Trace 与限制统一记录在 [`docs/02_SYSTEM_ARCHITECTURE.md`](../../docs/02_SYSTEM_ARCHITECTURE.md) 的“对话与记忆”，本 README 只保留 API 运维入口。
 
-`/agent/run` 默认使用 Unified Runtime。需要人工回退到 Graph 或 Legacy 时设置：
+`/agent/run` 默认使用 Unified Runtime。LangGraph 收敛迁移进行中：`MORI_AGENT_RUNTIME=langgraph` 启用新图骨架（与 Unified 共用节点实现，图只编译一次、逐轮依赖经 configurable 注入），行为应与 Unified 一致；评估放行后切为默认并删除旧 Runtime。需要人工回退到 Graph 或 Legacy 时设置：
 
 ```dotenv
-MORI_AGENT_RUNTIME=graph
+MORI_AGENT_RUNTIME=langgraph
+# 或 MORI_AGENT_RUNTIME=graph
 # 或 MORI_AGENT_RUNTIME=legacy
 ```
+
+整轮处理有统一 25 秒 deadline（不区分模型冷/热启动），超时返回失败而不是无限等待；可用 `MORI_AGENT_DEADLINE_MS` 覆盖，设为 `0` 关闭。
+
+迁移进度（第 1–5 步已落地，待真机评估后执行第 6 步删旧）：图骨架开关与 deadline；真流式（Ollama NDJSON、句级事实门、前端去 reset 与假打字机）；原生 tool calling 定型（`play_music` 统一入口，结构化决策 JSON 已删除，compact/legacy schema 仅供评估对照）；记忆混合召回（Embedding+关键词融合）与 candidate 隔离（未确认记忆不进 Context/画像，确认只在扩展设置页）；router 规则直达（播放控制、明确搜歌、提议答复，条件词请求落回模型）。全链路有端到端测试覆盖：流式闲聊、router 控制、action-result 回写、明确搜歌、条件推荐、提议答复。
 
 不要在一次失败请求中自动切换 Runtime 重跑，否则可能重复调用 Tool 或计划同一个播放动作。删除该配置即可恢复默认 Unified。Unified 使用 `mori-persona.md`、分层且有字符预算的 Context Builder 和真实 role 消息；Memory 注入会保留确认状态、来源、匹配理由和证据摘要。每轮最多执行一个 Tool，Unified Agent 是唯一语义决策者；playback/search/recommend 在执行前只经过确定性的参数、Evidence、权限与状态前置条件校验，成功后复用现有 Extension 执行、Spotify 确认和 Action Result 回写。
 

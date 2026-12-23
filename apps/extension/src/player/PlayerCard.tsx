@@ -10,6 +10,7 @@ import { MomentComposer } from '../companion/MomentComposer'
 import { MomentPanel } from '../companion/MomentPanel'
 import { SettingsPanel } from '../settings/SettingsPanel'
 import type { MusicPreferenceView } from '../settings/MusicPreferencePanel'
+import type { PendingMemory } from '../companion/memory-client'
 import { PlaylistPanel } from './PlaylistPanel'
 
 type View = 'playlists' | 'chat' | 'moments'
@@ -37,9 +38,12 @@ type Props = {
   onPlayUri: (track: MusicTrack, contextUri?: string, navigationQueue?: MusicTrack[]) => Promise<void>
   onGetMusicPreference: () => Promise<MusicPreferenceAnalysisState>
   onAnalyzeMusicPreference: () => Promise<MusicPreferenceProfile>
+  onGetPendingMemories: () => Promise<PendingMemory[]>
+  onConfirmMemory: (id: string) => Promise<PendingMemory[]>
+  onDeleteMemory: (id: string) => Promise<PendingMemory[]>
 }
 
-export function PlayerCard({ playback, spotifyConnected, messages, memories, chatStream, settingsOpen, onOpenSettings, onCloseSettings, onCollapse, onToggle, onCommand, onSeek, onSetPlaybackMode, onSend, onSaveMemory, onGetPlaylists, onHasLibraryCache, onRefreshLibrary, onGetPlaylistTracks, onPlayUri, onGetMusicPreference, onAnalyzeMusicPreference }: Props) {
+export function PlayerCard({ playback, spotifyConnected, messages, memories, chatStream, settingsOpen, onOpenSettings, onCloseSettings, onCollapse, onToggle, onCommand, onSeek, onSetPlaybackMode, onSend, onSaveMemory, onGetPlaylists, onHasLibraryCache, onRefreshLibrary, onGetPlaylistTracks, onPlayUri, onGetMusicPreference, onAnalyzeMusicPreference, onGetPendingMemories, onConfirmMemory, onDeleteMemory }: Props) {
   const [view, setView] = useState<View>('playlists')
   const [settingsView, setSettingsView] = useState<'settings' | 'preference'>('settings')
   const [preferenceView, setPreferenceView] = useState<MusicPreferenceView>('overview')
@@ -112,7 +116,7 @@ export function PlayerCard({ playback, spotifyConnected, messages, memories, cha
         <button type="button" className="panel-close" onClick={onCollapse} aria-label="收起 Mori 面板" title="收起面板">●</button>
       </span>
     </header>
-    {settingsOpen ? <SettingsPanel spotifyConnected={spotifyConnected} getMusicPreference={onGetMusicPreference} analyzeMusicPreference={onAnalyzeMusicPreference} view={settingsView} preferenceView={preferenceView} onPreferenceViewChange={setPreferenceView} onOpenPreference={() => { setSettingsView('preference'); setPreferenceView('overview') }} /> : <><section className="expanded-player" aria-label="当前歌曲播放器">
+    {settingsOpen ? <SettingsPanel spotifyConnected={spotifyConnected} getMusicPreference={onGetMusicPreference} analyzeMusicPreference={onAnalyzeMusicPreference} getPendingMemories={onGetPendingMemories} confirmMemory={onConfirmMemory} deleteMemory={onDeleteMemory} view={settingsView} preferenceView={preferenceView} onPreferenceViewChange={setPreferenceView} onOpenPreference={() => { setSettingsView('preference'); setPreferenceView('overview') }} /> : <><section className="expanded-player" aria-label="当前歌曲播放器">
       <div className="expanded-track-row">
         <span className={`expanded-cover ${playback.isPlaying ? 'spinning' : ''}`}>
           {playback.track?.artwork ? <img src={playback.track.artwork} alt="" /> : <span>♪</span>}

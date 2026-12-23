@@ -29,6 +29,9 @@ export type RuntimeRequest =
   | { type: 'MORI_SAVE_MEMORY'; moment: MusicMomentInput }
   | { type: 'MORI_GET_MUSIC_PREFERENCE' }
   | { type: 'MORI_ANALYZE_MUSIC_PREFERENCE' }
+  | { type: 'MORI_GET_PENDING_MEMORIES' }
+  | { type: 'MORI_CONFIRM_MEMORY'; id: string }
+  | { type: 'MORI_DELETE_MEMORY'; id: string }
   | { type: 'PLAYBACK_EVENT'; event: PlaybackHostEvent }
 
 export type TabMessage =

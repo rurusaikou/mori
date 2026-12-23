@@ -1,6 +1,6 @@
 /** Native conversational transport for Agent messages and optional function tools. */
 export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
-  const runAgentLlm = async function runAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, decisionSchema, signal }) {
+  const runAgentLlm = async function runAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, signal }) {
     const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
     if (!['responses', 'chat_completions', 'ollama_native'].includes(apiStyle)) throw new Error(`MORI_LLM_API_STYLE 不支持：${apiStyle}`)
     const model = env.MORI_LLM_MODEL?.trim()
@@ -10,10 +10,10 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
     const sendApiKey = env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false'
     const headers = { 'Content-Type': 'application/json', ...(apiKey && sendApiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
     const reasoningEffort = configuredReasoningEffort(env)
-    const native = nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema })
+    const native = nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort })
     const body = native?.body ?? (apiStyle === 'responses'
-      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema })
-      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema }))
+      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
+      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }))
     const response = await fetchImpl(native?.endpoint ?? endpoint, {
       method: 'POST',
       headers,
@@ -25,7 +25,7 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
     if (native) return parseOllama(result, model)
     return apiStyle === 'responses' ? parseResponses(result, model) : parseChatCompletions(result, model)
   }
-  runAgentLlm.stream = async function streamAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, decisionSchema, signal }, onEvent = () => {}) {
+  runAgentLlm.stream = async function streamAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, signal }, onEvent = () => {}) {
     const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
     if (!['responses', 'chat_completions', 'ollama_native'].includes(apiStyle)) throw new Error(`MORI_LLM_API_STYLE 不支持：${apiStyle}`)
     const model = env.MORI_LLM_MODEL?.trim()
@@ -35,12 +35,23 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
     const sendApiKey = env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false'
     const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(apiKey && sendApiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
     const reasoningEffort = configuredReasoningEffort(env)
-    if (nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema })) {
-      return runAgentLlm({ messages, tools, toolChoice, maxTokens, decisionSchema, signal })
+    const native = nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort }, true)
+    if (native) {
+      const timeout = AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000))
+      const response = await fetchImpl(native.endpoint, {
+        method: 'POST', headers, body: JSON.stringify(native.body),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      })
+      if (!response.ok) {
+        const error = await response.json().catch(() => null)
+        throw new Error(error?.error || `Agent LLM 流请求失败（${response.status}）`)
+      }
+      if (!response.body) throw new Error('Agent LLM 流响应没有 Body')
+      return consumeOllamaStream(response.body, model, onEvent)
     }
     const body = apiStyle === 'responses'
-      ? { ...responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema }), stream: true }
-      : { ...chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema }), stream: true, stream_options: { include_usage: true } }
+      ? { ...responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }), stream: true }
+      : { ...chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }), stream: true, stream_options: { include_usage: true } }
     const timeout = AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000))
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const response = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: requestSignal })
@@ -55,37 +66,75 @@ export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
   }
   // Observability uses the exact protocol body builder used by fetch. Headers are intentionally
   // excluded so API keys and Authorization values can never enter Agent logs.
-  runAgentLlm.requestSnapshot = function requestSnapshot({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, decisionSchema }) {
+  runAgentLlm.requestSnapshot = function requestSnapshot({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200 }) {
     const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
     const model = env.MORI_LLM_MODEL?.trim() ?? null
     const reasoningEffort = configuredReasoningEffort(env)
-    const native = nativeOllamaRequest(env, resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle), { model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema })
+    const native = nativeOllamaRequest(env, resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle), { model, messages, tools, toolChoice, maxTokens, reasoningEffort })
     if (native) return { apiStyle: 'ollama_native', endpoint: safeEndpoint(native.endpoint), body: native.body }
     const body = apiStyle === 'responses'
-      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema })
-      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema })
+      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
+      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
     return { apiStyle, endpoint: safeEndpoint(resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle)), body }
   }
-  runAgentLlm.supportsStructuredDecision = true
   return runAgentLlm
 }
 
 // Ollama's native tool protocol uses object arguments, not OpenAI SSE fragments.
 // Only automatic first-pass tool decisions use it; explicit tool_choice and read-only
 // continuations retain their configured protocol. No semantic routing is done here.
-function nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema }) {
-  if (!endpoint || (!decisionSchema && !tools.length && new URL(endpoint).pathname !== "/api/chat") || (!decisionSchema && toolChoice !== 'auto' && new URL(endpoint).pathname !== '/api/chat') || messages.some(m => m.role === 'tool' || m.toolCalls?.length)) return null
+function nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort }, stream = false) {
+  if (!endpoint || (!tools.length && new URL(endpoint).pathname !== "/api/chat") || (toolChoice !== 'auto' && new URL(endpoint).pathname !== '/api/chat') || messages.some(m => m.role === 'tool' || m.toolCalls?.length)) return null
   const url = new URL(endpoint)
   const mode = env.MORI_AGENT_OLLAMA_NATIVE?.trim().toLowerCase()
   const localOllama = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && url.port === '11434' && ['/v1/chat/completions','/api/chat'].includes(url.pathname)
   if (url.pathname !== '/api/chat' && (mode === 'false' || (mode !== 'true' && !localOllama))) return null
   url.pathname = '/api/chat'
   return { endpoint: url.toString(), body: {
-    model, messages: messages.map(chatMessage), stream: false,
-    ...(decisionSchema ? { format: decisionSchema } : tools.length ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) } : {}),
+    model, messages: messages.map(chatMessage), stream,
+    ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) } : {}),
     options: { num_predict: maxTokens },
     ...(reasoningEffort === 'none' ? { think: false } : {}),
   } }
+}
+
+// Ollama /api/chat 流式返回 NDJSON：每行一个 chunk，content 增量在 message.content，
+// tool_calls 通常随最后一行到达，done=true 的行带 token 统计。
+async function consumeOllamaStream(body, fallbackModel, onEvent) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let content = ''
+  let model = fallbackModel
+  let toolCalls = []
+  let final = null
+  const consumeLine = (line) => {
+    if (!line.trim()) return
+    const chunk = JSON.parse(line)
+    if (chunk.error) throw new Error(chunk.error)
+    model = chunk.model || model
+    const delta = chunk.message?.content ?? ''
+    if (delta) { content += delta; onEvent({ type: 'text_delta', delta }) }
+    if (chunk.message?.tool_calls?.length) toolCalls = chunk.message.tool_calls
+    if (chunk.done) final = chunk
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done })
+      let boundary
+      while ((boundary = buffer.indexOf('\n')) !== -1) {
+        consumeLine(buffer.slice(0, boundary))
+        buffer = buffer.slice(boundary + 1)
+      }
+      if (done) break
+    }
+    if (buffer.trim()) consumeLine(buffer)
+  } finally {
+    reader.releaseLock()
+  }
+  if (!final) throw new Error('Ollama native stream incomplete')
+  return parseOllama({ ...final, message: { content, tool_calls: toolCalls } }, fallbackModel)
 }
 
 function parseOllama(result, fallbackModel) {
@@ -229,22 +278,20 @@ function parseSseJson(value) {
 
 function randomId() { return Math.random().toString(36).slice(2, 10) }
 
-function responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema }) {
+function responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }) {
   return {
     model,
     max_output_tokens: maxTokens,
-    ...(decisionSchema ? { text: { format: { type: "json_object" } } } : {}),
     input: responsesInput(messages),
     ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
     ...(tools.length ? { tools: tools.map(responsesTool), tool_choice: responsesToolChoice(toolChoice) } : {}),
   }
 }
 
-function chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort, decisionSchema }) {
+function chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }) {
   return {
     model,
     max_tokens: maxTokens,
-    ...(decisionSchema ? { response_format: { type: "json_object" } } : {}),
     messages: messages.map(chatMessage),
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     ...(tools.length ? { tools: tools.map(chatTool), tool_choice: chatToolChoice(toolChoice) } : {}),

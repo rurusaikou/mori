@@ -6,11 +6,11 @@ export const TOOL_PARAMETERS = {
   },
   search_music: {
     type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, target: targetSchema, task: taskSchema, musicQuery: musicQuerySchema },
-    required: ['query', 'excludeCurrentTrack', 'target', 'task'], additionalProperties: false,
+    required: ['query'], additionalProperties: false,
   },
   recommend_music: {
     type: 'object', properties: { query: { type: 'string' }, excludeCurrentTrack: { type: 'boolean' }, continueSelection: { type: 'boolean' }, authorizationSource: { type: 'string', enum: ['CURRENT_TURN', 'ACCEPTED_PROPOSAL'] }, conditions: conditionsSchema, task: taskSchema, musicQuery: musicQuerySchema },
-    required: ['query', 'excludeCurrentTrack', 'continueSelection', 'authorizationSource', 'conditions', 'task'], additionalProperties: false,
+    required: ['query'], additionalProperties: false,
   },
   playback_control: {
     type: 'object', properties: {
@@ -21,7 +21,7 @@ export const TOOL_PARAMETERS = {
   propose_music: {
     type: 'object', properties: {
       query: { type: 'string' }, response: { type: 'string' }, conditions: conditionsSchema,
-    }, required: ['query', 'response', 'conditions'], additionalProperties: false,
+    }, required: ['query', 'response'], additionalProperties: false,
   },
 }
 export const COMPACT_MUSIC_TOOL_PARAMETERS = {

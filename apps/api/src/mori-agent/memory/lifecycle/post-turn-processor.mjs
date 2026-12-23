@@ -22,7 +22,7 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
           ? (await repository.listActiveMusicFacts({ userId, trackUri: track?.uri ?? null, limit: 20 }))
             .map(({ id, content, status, confidence, tags, track: factTrack }) => ({ id, content, status, confidence, tags, track: factTrack ?? null }))
           : typeof repository.retrieveRelevant === 'function'
-            ? (await repository.retrieveRelevant({ userId, query: input.userMessage, trackUri: track?.uri ?? null, limit: 5 }))
+            ? (await repository.retrieveRelevant({ userId, query: input.userMessage, trackUri: track?.uri ?? null, limit: 5, includeCandidates: true }))
             .filter((item) => item.kind === 'preference' && item.source !== 'derived_profile')
             .map(({ id, content, status, confidence, tags, track: factTrack }) => ({ id, content, status, confidence, tags, track: factTrack ?? null }))
             : []
@@ -40,7 +40,7 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
         const facts = []
         for (const fact of extracted.data.facts) facts.push(await repository.upsertMusicFact({
           userId, ...fact, sourceMessageId: userMessage.id, track,
-          confirmed: fact.confidence >= 0.9, createdAt: userMessage.createdAt,
+          confirmed: false, // 抽取事实一律 candidate，确认只在设置页发生，不按模型自报置信度自动确认 createdAt: userMessage.createdAt,
         }))
         const moments = []
         for (const moment of extracted.data.moments) moments.push(await repository.createMusicMoment({

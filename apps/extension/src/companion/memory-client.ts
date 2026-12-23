@@ -53,3 +53,25 @@ function trackPayload(track: NonNullable<PlaybackState['track']>) {
 function localTimeZone() { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }
 type ListeningSource = 'user_selected' | 'agent_selected' | 'autoplay' | 'unknown'
 type ListeningEventType = 'started' | 'paused' | 'completed' | 'skipped'
+
+export type PendingMemory = { id: string; kind: string; content: string; status: string; createdAt?: string }
+
+// candidate 记忆只在设置页确认（已拍板：对话中从不主动问）。
+export async function listPendingMemories(): Promise<PendingMemory[]> {
+  const apiBaseUrl = (await extensionStorage.getApiBaseUrl()).replace(/\/$/, '')
+  const response = await fetch(`${apiBaseUrl}/memory/memories`)
+  const result = await response.json().catch(() => ({})) as { memories?: PendingMemory[]; error?: string }
+  if (!response.ok) throw new Error(result.error || `Memory HTTP ${response.status}`)
+  return (result.memories ?? []).filter((memory) => memory.status === 'candidate')
+}
+
+export async function confirmPendingMemory(id: string) {
+  return postMemory(`/memory/memories/${id}/confirm`, {})
+}
+
+export async function deletePendingMemory(id: string) {
+  const apiBaseUrl = (await extensionStorage.getApiBaseUrl()).replace(/\/$/, '')
+  const response = await fetch(`${apiBaseUrl}/memory/memories/${id}`, { method: 'DELETE' })
+  if (!response.ok) throw new Error(`Memory HTTP ${response.status}`)
+  return response.json().catch(() => ({}))
+}

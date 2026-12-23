@@ -40,13 +40,13 @@ test('unified runtime uses persona context and preserves real conversation roles
   assert.match(request.messages[0].content, /用户是否希望音乐开始、停止、继续或更换/)
   assert.match(request.messages[0].content, /Action Plan 不等于执行成功/)
   assert.match(request.messages[0].content, /没有 currentTrack 时不能用 NEXT 代替选歌/)
-  assert.match(request.tools.find((tool) => tool.name === 'recommend_music').description, /继续听当前歌手的其他歌曲/)
+  assert.match(request.tools.find((tool) => tool.name === 'play_music').description, /播放用户指定的歌曲或按用户要求选歌/)
   assert.match(request.tools.find((tool) => tool.name === 'playback_control').description, /相对当前歌曲前后导航/)
   assert.equal(request.maxTokens, 500)
   assert.equal(request.messages[1].content, '昨天在日语课上聊了很久')
   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), true)
   assert.equal(request.tools.some((tool) => tool.name === 'get_music_context'), false)
-  assert.equal('authorizationQuote' in request.tools.find((tool) => tool.name === 'recommend_music').parameters.properties, false)
+  assert.equal('authorizationQuote' in request.tools.find((tool) => tool.name === 'play_music').parameters.properties, false)
 })
 
 test('TRACE observability reconstructs context, prompt, model, postprocessing and latency without another model call', async () => {
@@ -93,7 +93,7 @@ test('unified runtime does not expose playback controls without a current track'
     playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' },
   })
   assert.equal(request.tools.some((tool) => tool.name === 'playback_control'), false)
-  assert.equal(request.tools.some((tool) => tool.name === 'recommend_music'), true)
+  assert.equal(request.tools.some((tool) => tool.name === 'play_music'), true)
 })
 
 test('eval-only compact music schema is expanded by Runtime without changing the production contract', async () => {
@@ -681,7 +681,7 @@ test('unavailable external knowledge lookup is not exposed as an executable Tool
   assert.equal(request.tools.some((tool) => tool.name === 'get_track_insight'), false)
 })
 
-test('unified runtime clears provisional text before tool observation and streams final reply', async () => {
+test('unified runtime streams provisional text, tool status without reset, then final reply', async () => {
   let calls = 0
   const agentLlm = async () => { throw new Error('stream path expected') }
   agentLlm.stream = async (_request, onEvent) => {
@@ -697,7 +697,8 @@ test('unified runtime clears provisional text before tool observation and stream
   const events = []
   await runtime.execute({ ...base, userMessage: '你记得日语课吗？' }, { onStreamEvent: (event) => events.push(event) })
 
-  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start', 'delta'])
+  assert.deepEqual(events.map((event) => event.type), ['delta', 'tool_start', 'delta'])
+  assert.equal(events[0].text, '我查查。')
   assert.equal(events.at(-1).text, '记得你刚上完日语课。')
 })
 
@@ -913,7 +914,7 @@ test('P1 pending client action exposes Tool status but does not stream the inter
   const events = []
   await runtime.execute({ ...base, userMessage: '切下一首', conversationHistory: [] }, { onStreamEvent: (event) => events.push(event) })
 
-  assert.deepEqual(events.map((event) => event.type), ['reset', 'tool_start'])
+  assert.deepEqual(events.map((event) => event.type), ['tool_start'])
 })
 
 test('P1 music proposal is persisted as explicit non-executed state', async () => {
@@ -1051,7 +1052,7 @@ for (const [userMessage, command] of [['先别让音乐响了', 'PAUSE'], ['接�
 }
 
 
-test('protocol text is never streamed; retry retains the song context and dispatches only a native call', async () => {
+test('protocol JSON is never streamed; retry retains the song context and dispatches only a native call', async () => {
   const requests = [], events = []
   const musicQuery = {
     entity: { title: '纯友谊', artist: '徐佳莹', album: '声音的隐喻', version: null },
@@ -1077,7 +1078,8 @@ test('protocol text is never streamed; retry retains the song context and dispat
   assert.deepEqual(requests[1].messages.slice(1), requests[0].messages.slice(1))
   assert.equal(result.action.intent, 'SEARCH')
   assert.equal(result.action.musicQuery.entity.title, '纯友谊')
-  assert.equal(events.some(event => event.type === 'delta'), false)
+  // 句级事实门：协议 JSON 所在句被扣留，只有它之前的正常句子流出。
+  assert.doesNotMatch(events.map(event => event.text ?? '').join(''), /recommend_music|```|\{/)
 })
 
 test('repeated truncated protocol output fails closed without dispatch or visible JSON', async () => {
