@@ -1,5 +1,3 @@
-> 2026-12-20：Architecture v2.0 已按领域组织主链源码；当前架构、未完成事项和验证结果分别见根目录 `docs/02_SYSTEM_ARCHITECTURE.md`、`docs/08_ISSUES_AND_RETROSPECTIVES.md` 和 `docs/06_QUALITY_ASSURANCE.md`。
-
 # Mori API
 
 Mori 的服务端边界。当前包含音乐特征代理、画像生成、正式 Agent API、隔离 Capability、可选 PostgreSQL/pgvector Memory 和开发调试页面；第三方密钥始终留在 Extension 之外。它仍是本地开发服务：没有正式用户认证和跨设备身份体系；配置 `MORI_MEMORY_DATABASE_URL` 与服务端开发用户后会归档对话、Moment、听歌事件和 Memory，未配置时显式降级为不可用仓储。
@@ -15,7 +13,7 @@ MELODATA_BASE_URL=https://melodata.voltenworks.com/api/v1
 MELODATA_API_KEY=your-server-side-key
 ```
 
-音乐画像、Capability 与现有 `graph/legacy` Runtime 使用 Structured LLM transport；新增 `unified` Runtime 使用独立 Agent LLM transport。两者共用 `MORI_LLM_ENDPOINT`、`MORI_LLM_MODEL`、API Key、超时和 `MORI_LLM_API_STYLE` 配置，但 Agent transport 发送真实 role messages 和原生 function tools，不要求 JSON Schema 回复。默认使用 Responses API；也可以连接仅支持 Chat Completions 的本地服务。启用统一对话 Runtime 前，需确认所配置模型/兼容服务支持对应 API 风格的 tool calling。
+音乐画像与隔离 Capability 使用 Structured LLM transport；正式 Conversation Agent 使用独立 Agent LLM transport。两者共用 `MORI_LLM_ENDPOINT`、`MORI_LLM_MODEL`、API Key、超时和 `MORI_LLM_API_STYLE` 配置，但 Agent transport 发送真实 role messages 和原生 function tools，不要求 JSON Schema 回复。默认使用 Responses API；也可以连接仅支持 Chat Completions 的本地服务。启动正式对话前，需确认所配置模型/兼容服务支持对应 API 风格的 tool calling。
 
 Responses API：
 
@@ -102,21 +100,21 @@ tail -f apps/api/logs/capability_trace_$(date +%F).log
 
 Agent 一次最多执行一个 Tool；Moment 始终是用户操作，不是 Tool。正式上下文、播放动作校验、Trace 与限制统一记录在 [`docs/02_SYSTEM_ARCHITECTURE.md`](../../docs/02_SYSTEM_ARCHITECTURE.md) 的“对话与记忆”，本 README 只保留 API 运维入口。
 
-`/agent/run` 默认使用 Unified Runtime。LangGraph 收敛迁移进行中：`MORI_AGENT_RUNTIME=langgraph` 启用新图骨架（与 Unified 共用节点实现，图只编译一次、逐轮依赖经 configurable 注入），行为应与 Unified 一致；评估放行后切为默认并删除旧 Runtime。需要人工回退到 Graph 或 Legacy 时设置：
+`/agent/run` 默认使用预编译的 LangGraph Runtime：`router → context → agent → optional tool → optional final response`。`unified` 入口与其共用全部节点，只保留“每轮重新编译图”的性能/行为对照；已不存在 Graph/Legacy 旧业务链。需要做对照时设置：
 
 ```dotenv
 MORI_AGENT_RUNTIME=langgraph
-# 或 MORI_AGENT_RUNTIME=graph
-# 或 MORI_AGENT_RUNTIME=legacy
+# 对照入口（非另一套语义链）
+MORI_AGENT_RUNTIME=unified
 ```
 
 整轮处理有统一 25 秒 deadline（不区分模型冷/热启动），超时返回失败而不是无限等待；可用 `MORI_AGENT_DEADLINE_MS` 覆盖，设为 `0` 关闭。
 
-迁移进度（第 1–5 步已落地，待真机评估后执行第 6 步删旧）：图骨架开关与 deadline；真流式（Ollama NDJSON、句级事实门、前端去 reset 与假打字机）；原生 tool calling 定型（`play_music` 统一入口，结构化决策 JSON 已删除，compact/legacy schema 仅供评估对照）；记忆混合召回（Embedding+关键词融合）与 candidate 隔离（未确认记忆不进 Context/画像，确认只在扩展设置页）；router 规则直达（播放控制、明确搜歌、提议答复，条件词请求落回模型）。全链路有端到端测试覆盖：流式闲聊、router 控制、action-result 回写、明确搜歌、条件推荐、提议答复。
+当前实现包括：25 秒整轮 deadline；真实 SSE 流式输出；原生 Tool Calling；默认 `play_music` 扁平入口（compact/legacy Schema 仅供单变量评估）；记忆混合召回与 candidate 隔离；以及高置信短指令 Router。Router 只处理播放控制、明确搜歌和待确认提议答复，其他表达落回 Conversation Agent。
 
-不要在一次失败请求中自动切换 Runtime 重跑，否则可能重复调用 Tool 或计划同一个播放动作。删除该配置即可恢复默认 Unified。Unified 使用 `mori-persona.md`、分层且有字符预算的 Context Builder 和真实 role 消息；Memory 注入会保留确认状态、来源、匹配理由和证据摘要。每轮最多执行一个 Tool，Unified Agent 是唯一语义决策者；playback/search/recommend 在执行前只经过确定性的参数、Evidence、权限与状态前置条件校验，成功后复用现有 Extension 执行、Spotify 确认和 Action Result 回写。
+不要在失败请求中自动切换入口重跑，否则可能重复调用 Tool 或计划同一个播放动作。正式 Agent 使用 `mori-persona.md`、分层且有字符预算的 Context Builder 和真实 role 消息；Memory 注入会保留确认状态、来源、匹配理由和证据摘要。每轮最多执行一个 Tool；除高置信 Router 场景外，Conversation Agent 是唯一语义决策者。playback/search/recommend 在执行前只经过确定性的参数、Evidence、权限与状态前置条件校验，成功后复用现有 Extension 执行、Spotify 确认和 Action Result 回写。
 
-Unified 支持从 `/agent/stream` 获取 SSE 增量文本；旧 Runtime 也兼容该端点，但只发送最终结果。流式回复若随后转入 Tool，会先发 reset 事件，再在 Observation 后流式输出最终回复。流式播放状态仍受现有事实保护。
+`/agent/stream` 提供 SSE 增量文本。转入 Tool 时先发送工具状态事件。只读 Tool 可在返回观察结果后输出收尾回复。副作用动作的计划文案留在服务端执行记录中，客户端依据实际执行结果展示终态。
 
 `get_track_insight` 的显式歌曲/歌手查询复用轻量 Music Knowledge Lookup。外部知识源默认关闭；本地确认使用权限后可配置：
 
@@ -161,12 +159,13 @@ apps/api/
     │   ├── capabilities.mjs
     │   └── agent.mjs
     ├── mori-agent/
-    │   ├── perception/               # 会话、播放事实与歌曲理解
-    │   ├── brain/                    # Intent、五个 Capability 与 Memory
-    │   ├── expression/               # Prompt 与回复质量门
-    │   ├── action/                   # 受控 Tool
-    │   ├── runtime/                  # 四层编排与 Trace
-    │   ├── shared/                   # Schema、LLM transport、Debug logger
+    │   ├── agent/                    # Context、Decision、Policy、Runtime、State、Tools
+    │   ├── music/                    # Catalog、Knowledge、Playback、Provider、Recommendation
+    │   ├── memory/                   # Archive、Extraction、Lifecycle、Profile、Repository、Retrieval
+    │   ├── persona/                  # 唯一 Mori 人格及加载器
+    │   ├── response/                 # Delivery、Generation、Recovery、Validation
+    │   ├── infrastructure/           # LLM Transport、日志与模型调用边界
+    │   ├── evaluation/               # 对话样本、评估器和实验变量
     │   ├── lab/                      # Capability 调试页面
     │   └── playground/               # Agent 调试页面
     └── services/

@@ -1,6 +1,6 @@
 # Mori API 领域模块
 
-当前源码按 `agent`、`music`、`memory`、`persona`、`response`、`infrastructure`、`evaluation` 组织；`lab` / `playground` 为调试入口。正式路径为 Unified，Graph / Legacy 只作显式回退和对照，不在失败时自动重跑。
+当前源码按 `agent`、`music`、`memory`、`persona`、`response`、`infrastructure`、`evaluation` 组织；`lab` / `playground` 为调试入口。正式入口是预编译 LangGraph；`unified` 仅保留每轮编译图的对照能力。两者共用节点和业务规则，已不存在 Graph / Legacy 旧业务链，也不会在失败时自动重跑。
 
 Agent 负责语义决策和 Action Plan；Music 定义目录查询、推荐、知识和播放契约；Memory 管理用户记忆；Persona 定义表达原则；Response 校验与交付；Infrastructure 提供模型传输和日志；Evaluation 评估行为。Spotify 凭证、目录访问和真实播放仍由 Extension / Player Host 负责。
 

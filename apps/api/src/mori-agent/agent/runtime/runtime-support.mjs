@@ -1,8 +1,8 @@
 export { createRuntimeTools } from '../tools/registry.mjs'
 /**
- * Legacy、LangGraph 与 Unified Runtime 共用的无状态运行支持函数。
- * 这些函数只负责依赖装配和结果规范化，不能包含 Graph 路由或 Conversation 语义判断，
- * 否则两个 Runtime 会因为复制业务规则而逐渐产生行为差异。
+ * LangGraph 正式入口与 unified 对照入口共用的无状态运行支持函数。
+ * 这些函数只负责依赖装配和结果规范化，不能包含路由或 Conversation 语义判断，
+ * 否则两个入口会因为复制业务规则而产生行为差异。
  */
 import { createMockMemoryRepository } from '../../memory/repository/mock-repository.mjs'
 import { capabilityStage } from '../../infrastructure/logger.mjs'
@@ -40,45 +40,6 @@ export async function prepareRelevantMemory(state, options, focusTrack = state.c
   }
 }
 
-export async function prepareTargetRelevantMemory(state, options, initialMemory, targetTrack) {
-  if (!targetTrack?.uri || targetTrack.uri === state.currentTrack?.uri) return initialMemory
-  return prepareRelevantMemory(state, options, targetTrack)
-}
-
-export function relevantMemoryLogData(memory, focusTrack, phase) {
-  // 日志只保留可解释召回所需的身份、分数和证据数量；正文已经进入受控 Context，
-  // 不应为了排障再复制一份到长期日志中。
-  return {
-    phase,
-    focusTrack: focusTrack ? { uri: focusTrack.uri, title: focusTrack.title, artist: focusTrack.artist } : null,
-    query: memory.query,
-    source: memory.source,
-    matchCount: memory.matches.length,
-    matches: memory.matches.map((item) => ({
-      id: item.id, kind: item.kind ?? 'unknown', status: item.status ?? 'unknown', source: item.source ?? 'unknown',
-      score: item.score ?? 0, matchReason: item.matchReason ?? null, trackUri: item.track?.uri ?? null,
-    })),
-    tasteProfileCount: memory.tasteProfile?.length ?? 0,
-    tasteProfile: (memory.tasteProfile ?? []).map((item) => ({
-      id: item.id, dimension: item.dimension, attribute: item.attribute ?? null, stance: item.stance, confidence: item.confidence,
-      evidenceCount: item.evidenceIds?.length ?? 0,
-    })),
-    associationCount: memory.associations?.length ?? 0,
-    associations: (memory.associations ?? []).map((item) => ({
-      relation: item.relation, sourceType: item.source?.type, sourceKey: item.source?.key,
-      targetType: item.target?.type, targetKey: item.target?.key, weight: item.weight,
-    })),
-  }
-}
-
-export function modelConversationContext(context, historyLimit = 4) {
-  // Understanding 已经读取最近 12 条历史并把稳定承接压进 conversationState。后续模型只需
-  // 最近几轮原文来保持语气和反馈对象；再次发送完整历史及 context.understanding 会重复
-  // 消耗本地模型 Prompt 计算，却不会增加新的事实来源。
-  const { understanding: _understanding, conversationHistory = [], ...facts } = context
-  return { ...facts, conversationHistory: conversationHistory.slice(-historyLimit) }
-}
-
 export function completeRun(logRun, runId, started, model, tokenUsage, finalResponse, trace, action, context = null) {
   const meta = { ...(logRun.feedbackOutcome ? { feedbackOutcome: logRun.feedbackOutcome } : {}), runId, version: MORI_AGENT_PROMPT_VERSION, model, latency: Date.now() - started, tokenUsage, ...(Number.isInteger(logRun.modelCalls) ? { modelCalls: logRun.modelCalls } : {}) }
   capabilityStage(logRun, 'agent_latency_summary', {
@@ -102,13 +63,6 @@ export function completeRun(logRun, runId, started, model, tokenUsage, finalResp
     conversationState: context.conversationState ?? null,
   } : undefined
   return { success: true, finalResponse, ...(action ? { action } : {}), ...(conversationContext ? { conversationContext } : {}), trace, meta }
-}
-
-export function mergeRunTokenUsage(understanding, decision, final = null) {
-  // Understanding 已成为正式独立模型调用，必须进入 Run 计量；否则日志会系统性低估
-  // 每轮成本。保留 Provider 原始字段，不跨协议猜测 token 字段含义。
-  if (!understanding && !decision && !final) return null
-  return { understandingCall: understanding ?? null, decisionCall: decision ?? null, finalCall: final ?? null }
 }
 
 export function clientAction(toolResult, toolName) {

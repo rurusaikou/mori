@@ -1,7 +1,6 @@
 import { runUnifiedModelAttempt } from '../../infrastructure/model-attempt.mjs'
 import { safePublicReply, emitVerifiedText } from '../../response/delivery/public-response.mjs'
 import { TOOL_PARAMETERS, COMPACT_MUSIC_TOOL_PARAMETERS, PLAY_PARAMETERS, adaptPlayMusic } from '../tools/contracts.mjs'
-export { adaptPlayMusic } from '../tools/contracts.mjs'
 import { expandExperimentalMusicArguments, validateToolArguments, normalizeResponse, decisionResponse, validateDecisionContract, containsProtocolOutput } from '../decision/decision-contract.mjs'
 import { recoverMusicGrounding } from '../../response/recovery/grounding-recovery.mjs'
 import { deterministicKnowledgeResponse } from '../../response/recovery/knowledge-response.mjs'
@@ -17,7 +16,7 @@ import { agentStep } from '../state/agent-types.mjs'
 import { capabilityObservation, capabilityStage, observabilityMode } from '../../infrastructure/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../../response/generation/prompts.mjs'
 import {
-  stripLegacyMusicDisclaimer, isMusicFactCorrection, musicFactIssue, musicTitleEvidence, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
+  isMusicFactCorrection, musicFactIssue, musicTitleEvidence, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
   safePlaybackFallback,
 } from '../../response/validation/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
@@ -36,11 +35,10 @@ const UnifiedState = Annotation.Root({
 })
 
 /**
- * 迁移第 1 步（图骨架）：LangGraph Runtime 与 Unified 共用同一组节点实现，
- * 区别只在图的生命周期——LangGraph 版在 Agent 创建时编译一次，逐轮依赖
+ * 正式 LangGraph Runtime 与 unified 对照入口共用同一组节点实现。
+ * 区别只在图的生命周期——正式版在 Agent 创建时编译一次，逐轮依赖
  * （logRun、流式回调、取消信号）经 RunnableConfig.configurable 注入，
- * 不再每轮重建 StateGraph。后续迁移步骤（真流式、原生 tool calling、
- * router）只改节点，拓扑与开关保持不变；评估放行后删除 Unified 入口。
+ * 不再每轮重建 StateGraph；unified 入口每轮编译，仅用于行为/性能对照。
  *
  * 整轮 deadline 统一 25 秒（2026-12-23 拍板，不区分冷/热启动），
  * 可用 options.deadlineMs 或 MORI_AGENT_DEADLINE_MS 覆盖，设 0 关闭。
@@ -84,7 +82,7 @@ export function createLangGraphMoriAgent(agentLlm, options = {}) {
 }
 
 export function createUnifiedMoriAgent(agentLlm, options = {}) {
-  // 迁移期保留：每轮编译，与 LangGraph 版行为一致，仅作对照与回退。
+  // 对照入口：每轮编译，与正式版共用节点；不代表另一套业务决策链。
   return createGraphAgent(agentLlm, options, null)
 }
 
@@ -195,12 +193,12 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal }
         currentTrack: agentState.currentTrack,
         historyCount: agentState.conversationHistory.length,
       })
-      // Unified 只消费已经取得的歌曲 Evidence；Graph/Legacy 的分析兼容路径由共享
-      // Tool 工厂的 legacy 模式保留，不能在这里隐式触发额外 Song Understanding LLM。
+      // 正式主链只消费已经取得的歌曲 Evidence；不能在 Context 阶段隐式触发
+      // 额外 Song Understanding LLM。legacy 模式只留给隔离测试/显式调用。
       const runtimeTools = createRuntimeTools(agentState, { ...options, trackInsightMode: 'evidence' }, musicSearchMode, context)
       const hasCurrentTrack = agentState.playbackState.status !== 'none'
         && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
-      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'get_music_context' && (tool.name !== 'playback_control' || hasCurrentTrack))
+      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'playback_control' || hasCurrentTrack)
       safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
       const toolDefinitions = tools.filter(tool => musicToolSchemaMode !== 'flat' || !['search_music','recommend_music'].includes(tool.name)).map((tool) => ({
         name: tool.name,
@@ -348,11 +346,15 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       if (!firstResponse.toolCalls.length) capabilityObservation(logRun, 'DEBUG', 'agent_music_fact_validation', { phase: 'direct_response', evidence: musicTitleEvidence(firstResponse.content, state.agentState), issue: knowledgeIssue, checkedFallback: firstResponse.decisionType === 'SAFE_FALLBACK' })
       const recovered = !playbackIssue && !correction && knowledgeIssue ? await recoverMusicGrounding({ issue: knowledgeIssue, state: state.agentState, lookup: options.musicKnowledgeLookup, onLookup: () => { logRun.musicKnowledgeLookupCount += 1 } }) : null
       if (recovered) capabilityStage(logRun, 'agent_music_grounding_recovered', { response: recovered })
+      // 重写可能无法交付可用文本，保留同一份确定性结果作为最终兜底。
+      const factFallback = !playbackIssue && knowledgeIssue && !recovered
+        ? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState)
+        : null
       // 事实修复环节：事实门触发且知识恢复失败时，给模型一次重写机会。
       // 只在最差情况付延迟；重写仍不干净则落回分级兜底。MORI_FACT_REPAIR=off 关闭。
       let repaired = null
       if (!playbackIssue && !correction && knowledgeIssue && !recovered && process.env.MORI_FACT_REPAIR !== 'off') {
-        const salvage = safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState)
+        const salvage = factFallback
         const salvageIsFallback = salvage.startsWith('这首我还没确认') || salvage.startsWith('这个消息我还不清楚') || salvage.startsWith('这首歌我还不太确定')
         if (salvageIsFallback) {
           capabilityStage(logRun, 'agent_fact_repair_started', { issue: knowledgeIssue.type })
@@ -370,7 +372,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         }
       }
       const groundedDirectResponse = playbackIssue ? safePlaybackFallback(playbackIssue)
-        : knowledgeIssue ? (recovered ?? repaired ?? safeMusicFactResponse(firstResponse.content, knowledgeIssue, state.agentState, options.musicKnowledgeLookup?.availability))
+        : knowledgeIssue ? (recovered ?? repaired ?? factFallback)
           : correction && !firstResponse.content.trim() ? safeMusicCorrectionResponse()
             : firstResponse.content
       const directResponse = safePublicReply(groundedDirectResponse)
@@ -867,7 +869,7 @@ function decisionTokenUsage(attempts) {
 function describeUnifiedDecision(response, agentState) {
   const call = response.toolCalls[0] ?? null
   const intentByTool = {
-    search_memory: 'MEMORY_LOOKUP', get_music_context: 'MUSIC_CONTEXT_READ',
+    search_memory: 'MEMORY_LOOKUP',
     get_track_insight: 'TRACK_INSIGHT', search_music: 'MUSIC_SEARCH',
     recommend_music: 'MUSIC_RECOMMEND', playback_control: 'PLAYBACK_CONTROL',
     propose_music: 'MUSIC_PROPOSAL', record_music_feedback: 'MUSIC_FEEDBACK',

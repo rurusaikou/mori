@@ -1,7 +1,6 @@
 import { createSearchMusicTool, createRecommendMusicTool, createPlaybackControlTool } from '../../music/index.mjs'
 import { createMockMemoryRepository } from '../../memory/repository/mock-repository.mjs'
 import { createSearchMemoryTool } from './search-memory.mjs'
-import { createGetMusicContextTool } from './get-music-context.mjs'
 import { createGetTrackInsightTool } from './get-track-insight.mjs'
 
 export function createRuntimeTools(state, options, musicSearchMode, context = null) {
@@ -10,17 +9,16 @@ export function createRuntimeTools(state, options, musicSearchMode, context = nu
   const repository = usesServerMemory ? options.memoryRepository : createMockMemoryRepository(state.fakeMemory)
   const tools = [
     createSearchMemoryTool(repository, usesServerMemory ? { userId: options.memoryUserId } : undefined),
-    createGetMusicContextTool(context),
     createPlaybackControlTool(),
   ]
   // 注入式测试/兼容 Provider 没有 availability 元数据时仍视为可调用；正式 Lookup
   // 总会提供该字段，因此生产环境的 NO_ALLOWED_PROVIDER 可以准确隐藏 Tool。
   const hasKnowledgeLookup = typeof options.musicKnowledgeLookup === 'function'
     && options.musicKnowledgeLookup.availability?.available !== false
-  const insightMode = options.trackInsightMode ?? 'legacy'
+  const insightMode = options.trackInsightMode ?? 'evidence'
   const hasTargetEvidence = insightMode === 'evidence' && Boolean(context?.targetTrack && options.songUnderstandingAgent?.readEvidence)
-  // Graph/Legacy 没有切换到 Unified 的 Evidence-only 契约，仍需要原 analyze 兼容路径。
-  // 显式模式比旧布尔开关更清楚，也避免共享装配层再次误伤回滚路径。
+  // legacy 只供隔离测试或显式调用旧歌曲分析能力；正式 Runtime 始终传 evidence。
+  // 默认 evidence 可避免调用方漏传配置时意外触发额外的歌曲理解模型。
   const hasLegacyInsight = insightMode === 'legacy' && Boolean(options.songUnderstandingAgent)
   // 依赖对象存在不等于能力可用。没有允许使用的 Provider、也没有当前歌曲证据时，
   // 不向模型暴露一个必然返回 unavailable 的 Tool。

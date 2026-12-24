@@ -8,4 +8,4 @@ apps/extension/dist/
 apps/player-host/dist/
 apps/api/data/
 apps/api/logs/
-docs/*
+docs/
