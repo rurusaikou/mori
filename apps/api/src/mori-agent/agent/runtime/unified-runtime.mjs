@@ -341,9 +341,35 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
       const postprocessingStartedAt = Date.now()
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
-      const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
-      const knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
+      let playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
+      let knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
       if (!firstResponse.toolCalls.length) capabilityObservation(logRun, 'DEBUG', 'agent_music_fact_validation', { phase: 'direct_response', evidence: musicTitleEvidence(firstResponse.content, state.agentState), issue: knowledgeIssue, checkedFallback: firstResponse.decisionType === 'SAFE_FALLBACK' })
+      // 动作修复环节：模型声称/假装播放却没有发出 Action 时，不截断了事，
+      // 要求它把动作补发出来。触发条件是结构性的：无 Tool Call + 事实门判定
+      // 未核实实体或假播放 + 歌名来自用户原话（有播放意图证据）。
+      // MORI_ACTION_REPAIR=off 关闭。
+      const userMentionedTitles = knowledgeIssue?.evidence?.filter((item) => item.userMention).map((item) => item.title) ?? []
+      const playTool = state.toolDefinitions.find((tool) => (tool.name ?? tool.function?.name) === 'play_music')
+      if (!firstResponse.toolCalls.length && !correction && playTool && process.env.MORI_ACTION_REPAIR !== 'off'
+        && (playbackIssue || userMentionedTitles.length)) {
+        capabilityStage(logRun, 'agent_action_repair_started', { titles: userMentionedTitles, playbackIssue: Boolean(playbackIssue) })
+        const actionAttempt = await attemptDecision({
+          messages: [...state.messages,
+            { role: 'assistant', content: firstResponse.content },
+            { role: 'user', content: `你刚才只用文字回应，没有真正播放。用户已经明确想听${userMentionedTitles.length ? `《${userMentionedTitles.join('》《')}》` : '音乐'}。现在必须调用 play_music 工具真正播放，不要只输出文字。` }],
+          tools: [playTool], toolChoice: 'auto', maxTokens: 300, signal,
+        }, 'action_repair')
+        const actionResponse = decisionResponse(actionAttempt.response)
+        const actionContract = validateDecisionContract(actionResponse, actionAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
+        const repairedCall = actionResponse.toolCalls.find((call) => call.name === 'play_music')
+        capabilityStage(logRun, 'agent_action_repair_completed', { repaired: Boolean(repairedCall && actionContract.valid) })
+        if (repairedCall && actionContract.valid) {
+          const adapted = adaptPlayMusic(repairedCall.arguments, state.agentState)
+          firstResponse = { ...actionResponse, toolCalls: [{ ...repairedCall, ...adapted }] }
+          playbackIssue = null
+          knowledgeIssue = null
+        }
+      }
       const recovered = !playbackIssue && !correction && knowledgeIssue ? await recoverMusicGrounding({ issue: knowledgeIssue, state: state.agentState, lookup: options.musicKnowledgeLookup, onLookup: () => { logRun.musicKnowledgeLookupCount += 1 } }) : null
       if (recovered) capabilityStage(logRun, 'agent_music_grounding_recovered', { response: recovered })
       // 重写可能无法交付可用文本，保留同一份确定性结果作为最终兜底。

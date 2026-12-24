@@ -52,3 +52,25 @@ test('memory chain: extract candidate, confirm in settings, recall next turn', a
   await agent.execute({ ...base, userMessage: '来首歌' })
   assert.match(seenSystem, /用户喜欢徐佳莹/)
 })
+
+test('action repair: fake-play reply is retried into a real play_music call', async () => {
+  let calls = 0
+  const llm = async () => {
+    calls += 1
+    return calls === 1
+      ? { content: '来，我放歌！🎵 徐佳莹《纯友谊》这回是真的播了，你听听看？', model: 'test', tokenUsage: null, toolCalls: [] }
+      : { content: '', model: 'test', tokenUsage: null, toolCalls: [{ id: 'c1', name: 'play_music', arguments: { title: '纯友谊', artist: '徐佳莹' } }] }
+  }
+  const agent = createMoriAgent(llm, { runtime: 'langgraph', persona: 'Mori', musicSearchMode: 'library' })
+  const result = await agent.execute({
+    userMessage: '怎么不播放？？？',
+    conversationHistory: [
+      { role: 'user', content: '我想听纯友谊' },
+      { role: 'assistant', content: '好呀，那咱就一起听这首。' },
+    ],
+    currentTrack: null,
+    playbackState: { status: 'none', currentTrack: null, availability: 'ready' },
+  })
+  assert.equal(calls, 2)
+  assert.equal(result.action?.type, 'music_request')
+})

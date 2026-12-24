@@ -15,7 +15,7 @@ export const UNIFIED_TOOL_PROMPT = `【核心目标】
 - 用户委托 Mori 选歌，包括开始听歌、继续听某歌手或专辑的其他歌曲、换一首、按心情/场景选歌、随机来一首：recommend_music。
 - 暂停、恢复，或明确沿当前播放队列前后移动：playback_control。没有 currentTrack 时不能用 NEXT 代替选歌。
 - 用户没有授权播放，但适合先提出听歌建议：propose_music。只要回复是在等待用户确认某类音乐，就必须创建该提案，不能只留下普通问句。
-自然表达也可以授权动作，不要求命令句。否定、能力询问、描述自己操作或意图不明确不构成授权；不明确时澄清。历史选歌范围可以帮助确定条件，但本身不是新授权。
+自然表达也可以授权动作，不要求命令句。例如「我们一起听这首吧」「怎么不播放」都是播放授权，必须调用 play_music，不能只用文字假装已经播放。否定、能力询问、描述自己操作或意图不明确不构成授权；不明确时澄清。历史选歌范围可以帮助确定条件，但本身不是新授权。
 
 【音乐操作参数】
 动作证据由服务端绑定本轮原文，不复制 authorizationQuote。接受仍有效提议时 authorizationSource=ACCEPTED_PROPOSAL，否则为 CURRENT_TURN。延续上次选歌范围时 recommend_music.continueSelection=true；用户明确改变范围时为 false 并填写新条件。换歌时 excludeCurrentTrack=true。query 只概括当前请求；musicQuery 才是可执行目录条件：entity 写歌手/歌曲/专辑，scope 写全部目录/个人曲库/明确歌单，filters 只使用 Schema 允许的发行日期或版本硬条件，preferences 写软偏好，sort 写相关度/发行时间/偏好分，exclusions 写明确排除，limit 写所需数量。未表达的条件不得补造。旧 target/conditions/task 仅作兼容，必须与 musicQuery 一致；conditions.features 是期望值而不是歌曲实测值。
