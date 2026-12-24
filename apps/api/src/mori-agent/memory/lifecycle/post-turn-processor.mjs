@@ -12,8 +12,8 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
           if (feedback.scope !== 'LONG_TERM') return { processed: false, reason: 'session_feedback' }
           const category = feedback.stance === 'LIKE' ? 'preference' : 'dislike'
           const existing = await repository.listActiveMusicFacts({ userId, trackUri: feedback.track.uri, limit: 50 })
-          const opposite = existing.find(item => item.track?.uri === feedback.track.uri && item.tags?.includes('dimension:track') && item.tags?.includes(category === 'preference' ? 'dislike' : 'preference'))
-          await repository.upsertMusicFact({ userId, category, dimension: 'track', attribute: feedback.track.uri, content: feedback.evidence, evidence: feedback.evidence, sourceMessageId: userMessage.id, track: feedback.track, confirmed: true, confidence: 1, supersedesId: opposite?.id ?? null, createdAt: userMessage.createdAt })
+          const opposite = existing.find(item => item.status === 'confirmed' && item.track?.uri === feedback.track.uri && item.tags?.includes('dimension:track') && item.tags?.includes(category === 'preference' ? 'dislike' : 'preference'))
+          await repository.upsertMusicFact({ userId, category, dimension: 'track', attribute: feedback.track.uri, content: feedback.evidence, evidence: feedback.evidence, sourceMessageId: userMessage.id, track: feedback.track, confirmed: false, confidence: 1, supersedesId: opposite?.id ?? null, createdAt: userMessage.createdAt })
           const profile = await repository.refreshTasteProfile({ userId, updatedAt: assistantMessage.createdAt })
           logInfo('memory', 'explicit_feedback_persisted', { userId, exchangeId: userMessage.exchangeId, agentRunId, trackUri: feedback.track.uri })
           return { processed: true, factCount: 1, momentCount: 0, tasteDimensionCount: profile.length }
@@ -41,18 +41,20 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
         for (const fact of extracted.data.facts) {
           // 冲突消解：同维度同属性的相反偏好，旧事实 supersede 而非并存，
           // 避免召回时新旧矛盾一起进 Context（与 Muse 记忆的 correction 语义一致）。
-          const opposite = existingFacts.find((item) => item.tags?.includes(`dimension:${fact.dimension}`) && (!fact.attribute || item.tags?.includes(`attribute:${fact.attribute}`))
+          const opposite = existingFacts.find((item) => item.status === 'confirmed' && (item.track?.uri ?? null) === (track?.uri ?? null)
+            && fact.attribute && item.tags?.includes(`dimension:${fact.dimension}`) && item.tags?.includes(`attribute:${fact.attribute}`)
             && item.content !== fact.content
             && ((fact.category === 'preference' && item.tags?.includes('dislike'))
               || (fact.category === 'dislike' && item.tags?.includes('preference'))))
-          facts.push(await repository.upsertMusicFact({ supersedesId: opposite?.id ?? null,
-          userId, ...fact, sourceMessageId: userMessage.id, track,
+          facts.push(await repository.upsertMusicFact({
+          userId, ...fact, supersedesId: fact.supersedesId ?? opposite?.id ?? null, sourceMessageId: userMessage.id, track,
           confirmed: false, // 抽取事实一律 candidate，确认只在设置页发生，不按模型自报置信度自动确认
           createdAt: userMessage.createdAt,
         })) }
         const moments = []
         for (const moment of extracted.data.moments) moments.push(await repository.createMusicMoment({
-          userId, summary: moment.summary, userReflection: moment.userReflection,
+          // 每条用户消息最多一个自动 Moment，巩固和重试共用同一主键。
+          id: userMessage.id, userId, summary: moment.summary, userReflection: moment.userReflection,
           sourceMessageIds: [userMessage.id, assistantMessage.id], track,
           // 自动 Episode 只作为候选；用户主动保存的 Moment 才能直接 confirmed。
           confirmed: false, occurredAt: userMessage.createdAt,

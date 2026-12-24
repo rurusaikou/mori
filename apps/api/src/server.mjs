@@ -29,6 +29,7 @@ import { createMusicKnowledgeLookup } from './mori-agent/music/knowledge/music-k
 import { createTrackInsightRepository } from './mori-agent/music/knowledge/insight-repository.mjs'
 import { createPostTurnMemoryProcessor } from './mori-agent/memory/lifecycle/post-turn-processor.mjs'
 import { createMemoryConsolidation } from './mori-agent/memory/lifecycle/consolidation.mjs'
+import { createThreadHistory } from './mori-agent/memory/archive/thread-history.mjs'
 
 const port = Number(process.env.MORI_API_PORT || 3211)
 const dataDirectory = fileURLToPath(new URL('../data/', import.meta.url))
@@ -54,10 +55,12 @@ const memoryRepository = await createPostgresMemoryRepository({
 })
 // V0.1 暂无账号系统；开发身份必须由服务端环境变量固定，不能相信 Extension 请求体。
 const memoryUserId = process.env.MORI_MEMORY_USER_ID?.trim() || (memoryRepository.available ? 'mori-local-user' : null)
+const threadSaver = await memoryRepository.createThreadSaver?.()
 // 记忆链路状态必须在启动日志一眼可见：静默回退到 LOCAL_MEMORY 是此前
 // “记忆没实现”的直接原因（DB 未配置或 userId 缺失时每轮零召回且无提示）。
 logInfo('memory', 'chain_status', {
   repositoryAvailable: memoryRepository.available,
+  threadBackend: threadSaver ? 'PostgresSaver' : 'MemorySaver',
   backend: memoryRepository.backend ?? null,
   unavailableReason: memoryRepository.available ? null : (memoryRepository.reason ?? 'unknown'),
   memoryUserId,
@@ -73,6 +76,7 @@ const postTurnMemoryProcessor = createPostTurnMemoryProcessor({
   logError,
 })
 const memoryConsolidation = createMemoryConsolidation({
+  candidateTtlDays: Number(process.env.MORI_MEMORY_CANDIDATE_TTL_DAYS),
   repository: memoryRepository, userId: memoryUserId,
   extractor: (input) => memoryCandidateCapability.execute(input), logInfo, logError,
 })
@@ -95,6 +99,7 @@ const musicKnowledgeLookup = createMusicKnowledgeLookup({
   providers: musicKnowledgeProviders, cache: trackInsightRepository, logInfo, logError,
 })
 const handleAgentRequest = createAgentRoutes({
+  threads: createThreadHistory(threadSaver),
   productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', musicToolSchemaMode: process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'legacy' ? 'legacy' : process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'compact' ? 'compact' : 'flat', memoryRepository, memoryUserId, songUnderstandingAgent, musicKnowledgeLookup }),
   playgroundAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, logSource: 'debug' }),
   memoryRepository,

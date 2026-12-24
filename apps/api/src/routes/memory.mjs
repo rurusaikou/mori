@@ -58,7 +58,7 @@ export function createMemoryRoutes({ repository, userId }) {
         return true
       }
       if (request.method === 'POST' && request.url === '/memory/music-facts') {
-        const result = await repository.upsertMusicFact({ ...body, userId })
+        const result = await repository.upsertMusicFact({ ...body, userId, confirmed: false })
         // 画像是 Fact 的派生视图；Fact 先成功落库，再同步刷新，避免两套独立写入真值。
         if (typeof repository.refreshTasteProfile === 'function') await repository.refreshTasteProfile({ userId, updatedAt: body.createdAt })
         json(request, response, result.deduplicated ? 200 : 201, {
@@ -70,7 +70,7 @@ export function createMemoryRoutes({ repository, userId }) {
         return true
       }
       if (request.method === 'POST' && request.url === '/memory/music-moments') {
-        const result = await repository.createMusicMoment({ ...body, userId })
+        const result = await repository.createMusicMoment({ ...body, userId, confirmed: false })
         json(request, response, 201, { stored: true, id: result.id, status: result.status })
         return true
       }

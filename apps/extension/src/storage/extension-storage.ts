@@ -22,7 +22,7 @@ export type PendingAgentActionResult = MusicActionExecution & {
   currentTrack: MusicTrack | null
   timeZone: string
 }
-export type StoredConversationState = { localDate: string; state: ConversationState }
+export type StoredConversationState = { localDate: string; threadId?: string; state: ConversationState }
 export type SpotifyLibraryCache = {
   version: 5
   playlists?: { fetchedAt: number; data: MusicPlaylist[] }

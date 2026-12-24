@@ -5,7 +5,7 @@
 export function consolidateTasteProfile(facts, updatedAt = new Date().toISOString()) {
   const groups = new Map()
   for (const fact of facts ?? []) {
-    if (!fact?.id || !fact?.content || fact.status === 'superseded' || fact.status === 'deleted') continue
+    if (!fact?.id || !fact?.content || fact.status !== 'confirmed') continue
     const category = fact.tags?.find((tag) => ['preference', 'dislike', 'music_fact'].includes(tag)) ?? 'music_fact'
     const dimension = fact.tags?.find((tag) => tag.startsWith('dimension:'))?.slice('dimension:'.length) || category
     const attribute = fact.tags?.find((tag) => tag.startsWith('attribute:'))?.slice('attribute:'.length) || null

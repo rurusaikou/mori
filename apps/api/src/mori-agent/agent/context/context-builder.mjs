@@ -2,7 +2,7 @@ import { stripLegacyMusicDisclaimer } from '../../response/validation/response-q
 import { DEFAULT_CONTEXT_BUDGET, clipContextText, fitHistoryToBudget, measureContext } from './context-budget.mjs'
 
 /** Build layered system context while keeping the actual conversation as role messages. */
-export function buildMoriContext({ persona, state, relevantMemory, budget = DEFAULT_CONTEXT_BUDGET, knowledgeAvailability, timePlacement = 'inline' }) {
+export function buildMoriContext({ persona, state, relevantMemory, summary, budget = DEFAULT_CONTEXT_BUDGET, knowledgeAvailability, timePlacement = 'inline' }) {
   const historicalFacts = state.conversationHistory.slice(-12).map((message, index) => {
     const fact = formatMessageMusicContext(message)
     return fact ? `历史第 ${index + 1} 条（${message.role}）：${fact}` : ''
@@ -29,6 +29,12 @@ export function buildMoriContext({ persona, state, relevantMemory, budget = DEFA
       ? '[上一条回复中的音乐事实已撤回，不得引用]'
       : message.role === 'assistant' ? stripLegacyMusicDisclaimer(message.content) : message.content,
   })).filter((message) => message.content.trim()), budget)
+  // 摘要沿用历史 user 角色，不能把用户旧指令提升为 system 消息。
+  const selectedCount = history.length
+  if (summary) {
+    const remaining = budget.historyChars - history.reduce((sum, item) => sum + item.content.length, 0)
+    if (remaining > 40) history.unshift({ role: 'user', content: clipContextText('【早前发言摘录，仅供回顾】' + summary, remaining) })
+  }
   const latestUserMessage = clipContextText(state.userMessage, budget.latestMessageChars)
   const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: latestUserMessage }]
   return {
@@ -37,7 +43,7 @@ export function buildMoriContext({ persona, state, relevantMemory, budget = DEFA
     budget: measureContext(messages),
     observability: {
       promptModules,
-      history: { rawCount: state.conversationHistory.length, selectedCount: history.length, droppedCount: Math.max(0, state.conversationHistory.length - history.length), rawChars: state.conversationHistory.reduce((sum, message) => sum + message.content.length, 0), injectedChars: history.reduce((sum, message) => sum + message.content.length, 0), summarized: false, deduplicated: false },
+      history: { rawCount: state.conversationHistory.length, selectedCount, droppedCount: Math.max(0, state.conversationHistory.length - selectedCount), rawChars: state.conversationHistory.reduce((sum, message) => sum + message.content.length, 0), injectedChars: history.reduce((sum, message) => sum + message.content.length, 0), summarized: history.length > selectedCount, deduplicated: false },
       latestMessage: { rawChars: state.userMessage.length, injectedChars: latestUserMessage.length, truncated: latestUserMessage.length < state.userMessage.length },
     },
   }
@@ -99,7 +105,8 @@ function buildRuntimeContext(state, knowledgeAvailability, timePlacement) {
 }
 
 function buildMemoryContext(memory) {
-  const matches = (memory?.matches ?? []).slice(0, 5)
+  const matches = (memory?.matches ?? []).filter(item =>
+    item.status?.toLowerCase() === 'confirmed' || (!item.status && memory.source !== 'SERVER_MEMORY')).slice(0, 5)
   const profile = (memory?.tasteProfile ?? []).slice(0, 4)
   const associations = (memory?.associations ?? []).slice(0, 4)
   if (!matches.length && !profile.length && !associations.length) return '【相关记忆】本轮没有召回到相关记忆。'
@@ -107,7 +114,7 @@ function buildMemoryContext(memory) {
   for (const item of matches) {
     const confirmed = item.status === 'confirmed' || item.status === 'CONFIRMED'
     const provenance = [
-      `类型=${item.kind ?? 'unknown'}`, `状态=${confirmed ? 'confirmed' : 'candidate'}`,
+      `类型=${item.kind ?? 'unknown'}`, `状态=${confirmed ? 'confirmed' : 'local'}`,
       `来源=${item.source ?? 'unknown'}`, `匹配=${item.matchReason ?? 'unknown'}`,
       Number.isFinite(item.confidence) ? `置信度=${item.confidence}` : null,
     ].filter(Boolean).join('；')

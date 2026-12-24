@@ -5,7 +5,8 @@ import { consolidateTasteProfile } from '../../../../src/mori-agent/memory/profi
 test('builds an evidence-backed taste dimension from multiple Music Facts', () => {
   const profile = consolidateTasteProfile([
     { id: 'f1', content: '喜欢清澈女声', status: 'confirmed', confidence: 0.9, tags: ['preference', 'dimension:vocal'] },
-    { id: 'f2', content: '常主动选择女声作品', status: 'candidate', confidence: 0.7, tags: ['preference', 'dimension:vocal'] },
+    { id: 'f2', content: '常主动选择女声作品', status: 'confirmed', confidence: 0.7, tags: ['preference', 'dimension:vocal'] },
+    { id: 'pending', content: '不喜欢女声', status: 'candidate', confidence: 1, tags: ['dislike', 'dimension:vocal'] },
   ], '2026-11-24T12:00:00.000Z')
 
   assert.equal(profile.length, 1)

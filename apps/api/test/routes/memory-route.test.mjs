@@ -12,12 +12,13 @@ test('writes Music Fact with server-side identity and exposes dedupe result', as
   }
   const route = createMemoryRoutes({ repository, userId: 'trusted-user' })
   const result = await call(route, '/memory/music-facts', {
-    userId: 'forged-user', category: 'preference', content: '喜欢钢琴', sourceMessageId: 'm1',
+    userId: 'forged-user', confirmed: true, category: 'preference', content: '喜欢钢琴', sourceMessageId: 'm1',
     evidence: '我喜欢钢琴', createdAt: '2026-11-24T10:00:00.000Z',
   })
 
   assert.equal(result.status, 200)
   assert.equal(received.userId, 'trusted-user')
+  assert.equal(received.confirmed, false)
   assert.equal(result.body.deduplicated, true)
 })
 
@@ -34,6 +35,7 @@ test('writes a traceable Music Moment through the minimal-memory route', async (
 
   assert.equal(result.status, 201)
   assert.deepEqual(received.sourceMessageIds, ['m1', 'm2'])
+  assert.equal(received.confirmed, false)
   assert.equal(result.body.id, 'moment-1')
 })
 

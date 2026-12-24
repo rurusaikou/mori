@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createAgentRoutes } from '../../src/routes/agent.mjs'
+import { createThreadHistory } from '../../src/mori-agent/memory/archive/thread-history.mjs'
 import { recentCapabilityLogs } from '../../src/mori-agent/infrastructure/logger.mjs'
 
 test('archives a client action as pending and replaces it with the confirmed final response', async () => {
@@ -15,8 +16,12 @@ test('archives a client action as pending and replaces it with the confirmed fin
     action: { type: 'playback_control', command: 'NEXT' },
     meta: { runId: 'run-1', version: 'mori-agent-v1.1', model: 'decision-model' },
   }) }
-  const route = createAgentRoutes({ productAgent, playgroundAgent: productAgent, memoryRepository: repository, memoryUserId: 'user-1', postTurnMemoryProcessor: { process: async (value) => { processed.push(value) } } })
-  const initial = await call(route, '/agent/run', { userMessage: '切歌', currentTrack: { uri: 'spotify:track:a', title: 'A', artist: '歌手 A' }, timeZone: 'Asia/Tokyo' })
+  const threads = createThreadHistory()
+  const threadId = crypto.randomUUID()
+  const key = JSON.stringify(['user-1', threadId])
+  const route = createAgentRoutes({ threads, productAgent, playgroundAgent: productAgent, memoryRepository: repository, memoryUserId: 'user-1', postTurnMemoryProcessor: { process: async (value) => { processed.push(value) } } })
+  const initial = await call(route, '/agent/run', { threadId, userMessage: '切歌', currentTrack: { uri: 'spotify:track:a', title: 'A', artist: '歌手 A' }, timeZone: 'Asia/Tokyo' })
+  assert.equal(await threads.read(key), undefined)
 
   assert.equal(initial.status, 200)
   assert.match(initial.body.exchangeId, /^[0-9a-f-]{36}$/u)
@@ -54,6 +59,7 @@ test('archives a client action as pending and replaces it with the confirmed fin
   const duplicate = await call(route, '/agent/action-result', confirmedPayload)
   assert.equal(duplicate.status, 200)
   assert.equal(duplicate.body.duplicate, true)
+  assert.deepEqual((await threads.read(key)).history.map(t => t.content), ['切歌', '切到下一首。'])
   const conflict = await call(route, '/agent/action-result', { ...confirmedPayload, finalResponse: '冲突结果' })
   assert.equal(conflict.status, 409)
   const final = writes.at(-1)
@@ -74,6 +80,22 @@ test('archives a client action as pending and replaces it with the confirmed fin
   assert.equal(visibleResponseLog.response, '切到下一首。')
   assert.equal(visibleResponseLog.lifecycle, 'SETTLED')
   assert.equal(visibleResponseLog.outcome, 'SUCCESS')
+})
+
+test('same thread restores turns before execution, new thread starts clean, archive never blocks', async () => {
+  const seen = []
+  const route = createAgentRoutes({
+    threads: createThreadHistory(), memoryUserId: 'u', memoryRepository: { available: true, appendConversationMessage: () => new Promise(() => {}) },
+    productAgent: { execute: async input => {
+      seen.push(input.conversationHistory?.map(t => t.content))
+      return { success: true, finalResponse: '好呀' }
+    } },
+  })
+  const threadId = crypto.randomUUID()
+  await call(route, '/agent/run', { threadId, userMessage: '聊音乐', conversationHistory: [{ role: 'assistant', content: '你好' }] })
+  await call(route, '/agent/run', { threadId, userMessage: '接着聊', conversationHistory: [] })
+  await call(route, '/agent/run', { threadId: crypto.randomUUID(), userMessage: '新话题', conversationHistory: [] })
+  assert.deepEqual(seen, [['你好'], ['你好', '聊音乐', '好呀'], []])
 })
 
 test('starts post-turn memory only after a direct final response is archived', async () => {

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
+import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres'
 import { consolidateTasteProfile } from '../profile/taste-profile.mjs'
 
 const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url))
@@ -23,9 +24,14 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
   return {
     available: true,
     backend: 'postgres_pgvector',
+    async createThreadSaver() {
+      const saver = new PostgresSaver(pool, undefined, { schema: 'mori_threads' })
+      await saver.setup()
+      return saver
+    },
     async appendConversationMessage(input) {
       const value = conversationInput(input)
-      await pool.query(`
+      const stored = await pool.query(`
         INSERT INTO conversation_messages
           (id, user_id, local_date, time_zone, exchange_id, role, content, status, track_uri, track_title, track_artist, created_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
@@ -33,11 +39,13 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
           content = EXCLUDED.content, status = EXCLUDED.status,
           track_uri = EXCLUDED.track_uri, track_title = EXCLUDED.track_title,
           track_artist = EXCLUDED.track_artist
+        RETURNING id
       `, [value.id, value.userId, value.localDate, value.timeZone, value.exchangeId, value.role, value.content, value.status,
         value.track?.uri ?? null, value.track?.title ?? null, value.track?.artist ?? null, value.createdAt])
       await markDayDirty(pool, value.userId, value.localDate, value.timeZone)
       logInfo('memory', 'conversation_stored', { userId: value.userId, localDate: value.localDate, exchangeId: value.exchangeId, role: value.role, status: value.status })
-      return value
+      // pending → completed 的 upsert 沿用首条记录的主键，Evidence 必须引用实际落库 ID。
+      return { ...value, id: stored.rows[0].id }
     },
     async appendListeningEvent(input) {
       const value = listeningInput(input)
@@ -99,7 +107,7 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
       const client = await pool.connect()
       try {
         await client.query('BEGIN')
-        if (value.supersedesId) {
+        if (value.supersedesId && value.confirmed) {
           const superseded = await client.query(`UPDATE agent_memories SET status='superseded',updated_at=now() WHERE user_id=$1 AND id=$2 AND status IN ('candidate','confirmed') RETURNING id`, [value.userId, value.supersedesId])
           if (!superseded.rowCount) throw new Error('需要修正的 Music Fact 不存在')
         } else {
@@ -107,13 +115,19 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
           const duplicate = await client.query(`
             SELECT id,status,confidence FROM agent_memories
             WHERE user_id=$1 AND kind='preference' AND status IN ('candidate','confirmed')
-              AND track_uri IS NOT DISTINCT FROM $3
+              AND source='user_statement' AND track_uri IS NOT DISTINCT FROM $3
               AND (lower(content)=lower($2) OR ($4::text IS NOT NULL AND $4=ANY(tags)))
             ORDER BY updated_at DESC LIMIT 1
           `, [value.userId, value.content, value.track?.uri ?? null, factKey])
           if (duplicate.rows[0]) {
             const existing = duplicate.rows[0]
-            await client.query(`UPDATE agent_memories SET confidence=GREATEST(confidence,$3),status=CASE WHEN $4 THEN 'confirmed' ELSE status END,updated_at=now() WHERE user_id=$1 AND id=$2`, [value.userId, existing.id, value.confidence, value.confirmed])
+            // 巩固可能先于逐轮抽取完成。后到的修正关系可以补入候选，但不能修改已确认偏好的权重。
+            if (existing.status === 'candidate' || value.confirmed) await client.query(`
+              UPDATE agent_memories SET confidence=GREATEST(confidence,$3),
+                status=CASE WHEN $4 THEN 'confirmed' ELSE status END,
+                supersedes_id=COALESCE(NULLIF($5::uuid,id),supersedes_id),updated_at=now()
+              WHERE user_id=$1 AND id=$2 AND (status='candidate' OR $4)
+            `, [value.userId, existing.id, value.confidence, value.confirmed, value.supersedesId])
             await insertEvidence(client, { userId: value.userId, memoryId: existing.id, type: 'message', sourceId: value.sourceMessageId, content: value.evidence, occurredAt: value.createdAt })
             await client.query('COMMIT')
             return { id: existing.id, ...value, status: value.confirmed ? 'confirmed' : existing.status, deduplicated: true }
@@ -184,13 +198,17 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
             ELSE 'KEYWORD' END AS match_reason,
           CASE WHEN $7::vector IS NULL OR m.embedding IS NULL THEN 0
             ELSE GREATEST(0, 1 - (m.embedding <=> $7::vector)) END AS semantic_score,
+          (0.6 * CASE WHEN $7::vector IS NULL OR m.embedding IS NULL THEN 0 ELSE GREATEST(0, 1 - (m.embedding <=> $7::vector)) END
+           + 0.4 * similarity(m.content,$5))
+           * power(0.5, GREATEST(0, EXTRACT(EPOCH FROM (now()-m.updated_at))) / (180 * 86400.0))
+           * m.confidence AS recall_score,
           evidence.items AS evidence
         FROM agent_memories m
         LEFT JOIN LATERAL (
           SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.evidence_type,'content',e.content,'occurredAt',e.occurred_at) ORDER BY e.occurred_at) AS items
           FROM memory_evidence e WHERE e.user_id=m.user_id AND e.memory_id=m.id
         ) evidence ON true
-        WHERE m.user_id=$1 AND (m.status='confirmed' OR ($8 AND m.status='candidate'))
+        WHERE m.user_id=$1 AND m.source <> 'derived_profile' AND (m.status='confirmed' OR ($8 AND m.status='candidate'))
           AND (($2::text IS NOT NULL AND m.track_uri=$2)
             OR ($3::text IS NOT NULL AND lower(m.track_title)=lower($3))
             OR ($4::text IS NOT NULL AND lower(m.track_artist)=lower($4))
@@ -199,12 +217,8 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
         ORDER BY CASE WHEN m.track_uri=$2 THEN 0
           WHEN ($3::text IS NOT NULL AND lower(m.track_title)=lower($3)) OR ($4::text IS NOT NULL AND lower(m.track_artist)=lower($4)) THEN 1
           ELSE 2 END,
-          (0.6 * CASE WHEN $7::vector IS NULL OR m.embedding IS NULL THEN 0 ELSE GREATEST(0, 1 - (m.embedding <=> $7::vector)) END
-           + 0.4 * similarity(m.content,$5))
-          -- 时效衰减与显著性：越久未更新权重越低（180 天半衰），置信度作乘数。
-          -- 与 Muse 记忆一致：旧记忆不删除，但召回排序自然让位于新事实。
-          * (0.7 + 0.3 * exp(-EXTRACT(EPOCH FROM (now() - m.updated_at)) / 86400.0 / 180.0))
-          * (0.8 + 0.2 * m.confidence) DESC, m.updated_at DESC
+          -- Composer 复用同一分数，避免二次排序丢失 180 天半衰和置信度。
+          recall_score DESC, m.updated_at DESC
         LIMIT $6
       `, [userId, trackUri, trackTitle, trackArtist, query, boundedLimit, vector ? vectorLiteral(vector) : null, includeCandidates])
       return result.rows.map(memoryRow)
@@ -299,6 +313,11 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
         JOIN memory_nodes source ON source.id=e.from_node_id AND source.status='active'
         JOIN memory_nodes target ON target.id=e.to_node_id AND target.status='active'
         WHERE e.user_id=$1 AND e.status='active'
+          -- 聚合边可以没有 evidence_id，因此必须检查两端对应的记忆状态。
+          AND (source.node_type NOT IN ('FACT','MOMENT') OR EXISTS
+            (SELECT 1 FROM agent_memories m WHERE m.user_id=$1 AND m.id::text=source.entity_key AND m.status='confirmed'))
+          AND (target.node_type NOT IN ('FACT','MOMENT') OR EXISTS
+            (SELECT 1 FROM agent_memories m WHERE m.user_id=$1 AND m.id::text=target.entity_key AND m.status='confirmed'))
           AND (e.from_node_id IN (SELECT id FROM seed) OR e.to_node_id IN (SELECT id FROM seed))
         ORDER BY e.weight DESC,e.updated_at DESC LIMIT $4
       `, [userId, trackUri, memoryId, Math.max(1, Math.min(Number(limit) || 10, 25))])
@@ -384,50 +403,72 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
     async confirmMemory({ userId, id }) {
       required(userId, 'userId'); required(id, 'id')
       const result = await pool.query(`
-        UPDATE agent_memories SET status='confirmed',updated_at=now()
-        WHERE user_id=$1 AND id=$2 AND status='candidate'
-        RETURNING id,kind,source
+        WITH accepted AS (
+          UPDATE agent_memories SET status='confirmed',updated_at=now()
+          WHERE user_id=$1 AND id=$2 AND status='candidate'
+          RETURNING id,kind,source,supersedes_id
+        ), retired AS (
+          UPDATE agent_memories SET status='superseded',updated_at=now()
+          WHERE user_id=$1 AND id IN (SELECT supersedes_id FROM accepted)
+            AND status IN ('candidate','confirmed')
+        )
+        SELECT id,kind,source FROM accepted
       `, [userId, id])
       const confirmed = result.rows[0] ?? null
       logInfo('memory', 'memory_confirmed', { userId, memoryId: id, confirmed: Boolean(confirmed) })
       return confirmed
     },
-    async backfillEmbeddings({ limit = 50 } = {}) {
+    async backfillEmbeddings({ userId, limit = 50 } = {}) {
       if (!embeddingProvider) return { scanned: 0, filled: 0 }
+      required(userId, 'userId')
       const rows = (await pool.query(
-        `SELECT id,content FROM agent_memories WHERE embedding IS NULL AND status IN ('candidate','confirmed') ORDER BY created_at LIMIT $1`,
-        [Math.max(1, Math.min(limit, 200))])).rows
+        `SELECT id,content FROM agent_memories WHERE user_id=$2 AND embedding IS NULL AND status IN ('candidate','confirmed') ORDER BY created_at LIMIT $1`,
+        [Math.max(1, Math.min(limit, 200)), userId])).rows
       let filled = 0
       for (const row of rows) {
         const vector = await optionalEmbedding(embeddingProvider, row.content, logError)
         if (!vector) continue
-        await pool.query(`UPDATE agent_memories SET embedding=$2::vector,embedding_model=$3 WHERE id=$1`,
-          [row.id, vectorLiteral(vector), embeddingProvider.model])
-        filled += 1
+        const updated = await pool.query(`UPDATE agent_memories SET embedding=$2::vector,embedding_model=$3
+          WHERE id=$1 AND user_id=$4 AND embedding IS NULL AND status IN ('candidate','confirmed')`,
+          [row.id, vectorLiteral(vector), embeddingProvider.model, userId])
+        filled += updated.rowCount
       }
       if (filled) logInfo('memory', 'embedding_backfilled', { scanned: rows.length, filled })
       return { scanned: rows.length, filled }
     },
     async listDirtyDays({ userId, limit = 7 }) {
       const result = await pool.query(
-        `SELECT local_date,time_zone FROM daily_analyses WHERE user_id=$1 AND analysis_status='dirty' ORDER BY local_date LIMIT $2`,
+        `SELECT local_date::text,time_zone,updated_at::text AS revision FROM daily_analyses WHERE user_id=$1 AND analysis_status='dirty' ORDER BY local_date LIMIT $2`,
         [userId, limit])
-      return result.rows.map((row) => ({ localDate: row.local_date, timeZone: row.time_zone }))
+      return result.rows.map((row) => ({ localDate: row.local_date, timeZone: row.time_zone, revision: row.revision }))
     },
-    async listDayMessages({ userId, localDate, limit = 200 }) {
+    async listDayMessages({ userId, localDate }) {
       const result = await pool.query(
-        `SELECT id,role,content,track_title,track_artist,created_at FROM conversation_messages
-         WHERE user_id=$1 AND local_date=$2 ORDER BY created_at LIMIT $3`, [userId, localDate, limit])
+        `SELECT id,role,content,track_uri,track_title,track_artist,created_at FROM conversation_messages
+         WHERE user_id=$1 AND local_date=$2 AND role='user' AND status='completed' ORDER BY created_at,id`, [userId, localDate])
       return result.rows
     },
-    async markDayAnalyzed({ userId, localDate }) {
-      await pool.query(`UPDATE daily_analyses SET analysis_status='analyzed',updated_at=now() WHERE user_id=$1 AND local_date=$2`, [userId, localDate])
+    async markDayAnalyzed({ userId, localDate, revision }) {
+      // 抽取期间的新消息会再次标脏，不能被本次完成标志覆盖。
+      return (await pool.query(`UPDATE daily_analyses SET analysis_status='completed',updated_at=now()
+        WHERE user_id=$1 AND local_date=$2 AND analysis_status='dirty' AND updated_at=$3`, [userId, localDate, revision])).rowCount === 1
+    },
+    async expireCandidates({ userId, days }) {
+      required(userId, 'userId')
+      if (!Number.isSafeInteger(days) || days < 1) throw new Error('Invalid candidate TTL')
+      return (await pool.query(`UPDATE agent_memories SET status='deleted',embedding=NULL,updated_at=now()
+        WHERE user_id=$1 AND status='candidate' AND updated_at < now()-make_interval(days => $2)`, [userId, days])).rowCount
     },
     async deleteAllForUser({ userId }) {
       required(userId, 'userId')
       const client = await pool.connect()
       try {
         await client.query('BEGIN')
+        if ((await client.query("SELECT to_regclass('mori_threads.checkpoints') AS checkpoints")).rows[0]?.checkpoints) {
+          for (const table of ['checkpoint_writes', 'checkpoint_blobs', 'checkpoints']) {
+            await client.query(`DELETE FROM mori_threads.${table} WHERE starts_with(thread_id,$1)`, [`[${JSON.stringify(userId)},`])
+          }
+        }
         for (const table of ['memory_evidence', 'memory_edges', 'memory_nodes', 'agent_memories', 'conversation_messages', 'listening_events', 'daily_analyses']) {
           await client.query(`DELETE FROM ${table} WHERE user_id=$1`, [userId])
         }
@@ -623,7 +664,7 @@ function musicMomentInput(input) {
   }
 }
 function memoryRow(row) { return { id: row.id, kind: row.kind, content: row.content, status: row.status, confidence: Number(row.confidence), source: row.source,
-  score: Math.max(Number(row.semantic_score) || 0, Number(row.keyword_score) || 0), mood: row.mood ?? undefined, tags: row.tags ?? [], createdAt: row.created_at,
+  score: Number(row.recall_score ?? Math.max(Number(row.semantic_score) || 0, Number(row.keyword_score) || 0)), mood: row.mood ?? undefined, tags: row.tags ?? [], createdAt: row.created_at,
   ...(row.match_reason ? { matchReason: row.match_reason } : {}),
   evidence: row.evidence ?? [],
   ...(row.track_uri ? { track: { uri: row.track_uri, title: row.track_title, artist: row.track_artist } } : {}) } }

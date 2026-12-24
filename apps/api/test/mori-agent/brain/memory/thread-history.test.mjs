@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { MemorySaver } from '@langchain/langgraph'
+import { createThreadHistory } from '../../../../src/mori-agent/memory/archive/thread-history.mjs'
+import { createMemoryConsolidation } from '../../../../src/mori-agent/memory/lifecycle/consolidation.mjs'
+import { validateMemoryInput } from '../../../../src/mori-agent/memory/extraction/memory.types.mjs'
+
+test('same saver restores bounded text without re-running an Agent', async () => {
+  const saver = new MemorySaver()
+  const threads = createThreadHistory(saver)
+  await Promise.all(Array.from({ length: 21 }, (_, i) => threads.save('a', '话题' + i, '模型' + i, new Date().toISOString())))
+  const { history, summary } = await createThreadHistory(saver).read('a')
+  assert.equal(history.length, 24)
+  assert.equal(history.at(-1).content, '模型20')
+  assert.deepEqual(Object.keys(history[0]).sort(), ['at', 'content', 'role'])
+  assert.match(summary, /话题0/)
+  assert.doesNotMatch(summary, /模型/)
+  assert.ok(summary.length <= 600)
+  assert.equal(await threads.read('b'), undefined)
+})
+
+test('dirty day retries failed extraction and uses exact evidence from the correct track', async () => {
+  const writes = []
+  const repository = {
+    available: true, backfillEmbeddings: async () => ({ filled: 0 }),
+    listDirtyDays: async () => [{ localDate: '2026-12-24', revision: 'v1' }],
+    listDayMessages: async () => ['你好', '我喜欢这个版本'].map((content, id) =>
+      ({ id: String(id), content, role: 'user', track_title: '歌', track_artist: '歌手', track_uri: 'uri', created_at: new Date() })),
+    upsertMusicFact: async value => writes.push(value),
+    createMusicMoment: async value => writes.push(value),
+    markDayAnalyzed: async value => { writes.push(value); return true },
+  }
+  let retry = false
+  const job = createMemoryConsolidation({ repository, userId: 'u', extractor: async input => {
+    validateMemoryInput(input)
+    if (!retry) return { success: false }
+    return { success: true, data: { facts: [{ evidence: '喜欢这个版本' }], moments: [{ evidence: '这个版本', summary: '讨论版本' }] } }
+  } })
+  assert.equal((await job.runOnce()).completed, 0)
+  assert.equal(writes.length, 0)
+  retry = true
+  assert.equal((await job.runOnce()).completed, 1)
+  assert.equal(writes[0].sourceMessageId, '1')
+  assert.deepEqual(writes[1].sourceMessageIds, ['1'])
+  assert.equal(writes[1].track.uri, 'uri')
+  assert.ok(writes.slice(0, 2).every(item => item.confirmed === false))
+  assert.equal(writes[2].revision, 'v1')
+})

@@ -23,11 +23,12 @@ export async function getCompanionData() {
   // 没有 createdAt 的旧版消息无法可靠判断日期，因此升级后也按历史消息清理。
   if (messages.length !== storedMessages.length) await extensionStorage.setConversation(messages)
   const localDate = localDateKey(now)
-  const retainedFeedback = (storedState?.state.musicFeedback ?? []).filter((feedback) => feedback.scope === 'LONG_TERM')
-  const newDayState = { ...EMPTY_CONVERSATION_STATE, ...(retainedFeedback.length ? { musicFeedback: retainedFeedback } : {}) }
+  // 本地反馈仅供本会话选歌。跨日偏好必须经过服务端确认，不能从旧状态直接带入。
+  const newDayState = { ...EMPTY_CONVERSATION_STATE }
   const conversationState = storedState?.localDate === localDate ? storedState.state : newDayState
   if (storedState && storedState.localDate !== localDate) await extensionStorage.setConversationState({ localDate, state: newDayState })
-  return { messages: messages.length ? messages : [greeting(now)], memories, conversationState, localDate }
+  return { messages: messages.length ? messages : [greeting(now)], memories, conversationState, localDate,
+    threadId: storedState?.localDate === localDate ? storedState.threadId : undefined }
 }
 
 export async function sendCompanionMessage(
@@ -40,7 +41,8 @@ export async function sendCompanionMessage(
 ) {
   const value = text.trim()
   if (!value) throw new Error('请输入想和 Mori 说的话')
-  const { messages, memories, conversationState, localDate } = await getCompanionData()
+  const { messages, memories, conversationState, localDate, threadId = crypto.randomUUID() } = await getCompanionData()
+  await extensionStorage.setConversationState({ localDate, threadId, state: conversationState })
   const userMessage: ConversationMessage = { id: crypto.randomUUID(), role: 'user', text: value, createdAt: new Date().toISOString(), playbackTrack: playback.track }
   // Persist the user's turn before waiting for a potentially slow local model. This makes the
   // message survive chat-tab unmounts, page navigation and service-worker suspension.
@@ -49,7 +51,7 @@ export async function sendCompanionMessage(
   await onUserStored?.(messagesWithUser)
   logInfo('conversation', 'conversation_user_message_stored', { requestId: requestId ?? null, userMessageId: userMessage.id, text: value })
 
-  const agentResult = await requestAgentReply(value, playback, messages, memories, conversationState, requestId, onStreamEvent)
+  const agentResult = await requestAgentReply(value, playback, messages, memories, conversationState, threadId, requestId, onStreamEvent)
   let reply = agentResult.reply
   let replyTrack = playback.track
   let execution: MusicActionExecution | null = null
@@ -124,7 +126,7 @@ export async function sendCompanionMessage(
       updatedAt: Date.now(),
     }
   }
-  await extensionStorage.setConversationState({ localDate, state: nextConversationState })
+  await extensionStorage.setConversationState({ localDate, threadId, state: nextConversationState })
   if (agentResult.action?.actionId && agentResult.exchangeId && execution) {
     await reportAgentActionResult({
       exchangeId: agentResult.exchangeId,
@@ -171,6 +173,7 @@ async function requestAgentReply(
   messages: ConversationMessage[],
   memories: MusicMemory[],
   conversationState: ConversationState,
+  threadId: string,
   requestId?: string,
   onStreamEvent?: (event: AgentStreamEvent) => void,
 ) {
@@ -182,6 +185,7 @@ async function requestAgentReply(
       unresolvedContext: conversationState.unresolvedContext,
     })
     const requestBody = JSON.stringify({
+        threadId,
         userMessage,
         // Only the fields needed for conversation are sent. Spotify identifiers and artwork stay
         // inside the extension because the Agent has no reason to receive them.
