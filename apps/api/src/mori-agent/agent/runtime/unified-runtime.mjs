@@ -5,6 +5,7 @@ import { expandExperimentalMusicArguments, validateToolArguments, normalizeRespo
 import { recoverMusicGrounding } from '../../response/recovery/grounding-recovery.mjs'
 import { deterministicKnowledgeResponse } from '../../response/recovery/knowledge-response.mjs'
 import { knowledgeContextRecords, mergeKnowledgeContext } from '../../music/knowledge/knowledge-context.mjs'
+import { getTrackMaterial, prefetchTrackMaterial } from '../../music/knowledge/track-material.mjs'
 /**
  * Mori 默认对话主链：一次 Conversation Model 同时完成理解、表达和 Tool 选择。
  * 读取型 Tool 将真实观察送回模型收尾；Spotify 副作用只生成客户端 Action Plan，
@@ -212,7 +213,11 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
         ? { type: 'object', properties: { query: { type: 'string' }, response: { type: 'string' }, artist: { type: 'string' }, title: { type: 'string' } }, required: ['query', 'response'], additionalProperties: false }
         : TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。response 是自然交流文案，不宣称偏好已持久化。', parameters: TOOL_PARAMETERS.record_music_feedback })
-      const built = buildMoriContext({ persona, state: agentState, relevantMemory, summary, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
+      const materialTrack = agentState.playbackState.currentTrack ?? agentState.currentTrack
+      const material = getTrackMaterial(materialTrack?.uri)
+      if (!material) prefetchTrackMaterial(materialTrack)
+      const contextState = material ? { ...agentState, conversationState: { ...agentState.conversationState, musicKnowledge: mergeKnowledgeContext(agentState.conversationState.musicKnowledge, material) } } : agentState
+      const built = buildMoriContext({ persona, state: contextState, relevantMemory, summary, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
       const effectiveToolPrompt = musicToolSchemaMode === 'flat' ? UNIFIED_TOOL_PROMPT.replace(/- 指定唯一歌曲[^\n]*\n- 用户委托 Mori 选歌[^\n]*/u, '- 用户要求播放指定歌曲或委托选歌：play_music。').replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, '【音乐操作参数】\nplay_music 只填写用户明确指定的条件；接受待确认提议用 acceptProposal，延续范围用 continueSelection，换歌用 excludeCurrentTrack。用户分享消息（如“某歌手出新歌了”）不是播放授权，先自然承接或提议，不要直接播放。title 只能填用户或 Context 中出现过的歌名，绝不凭印象编造；用户说新歌/最新但没给歌名时用 artist + latest，不填 title。否定和不爱听是反馈，先承接并询问方向，不要立刻随机放一首具体的歌。\n\n') : musicToolSchemaMode === 'compact'
         ? UNIFIED_TOOL_PROMPT.replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, `【音乐操作参数】
 search_music 只提交 musicQuery；recommend_music 另提交 continueSelection、authorizationSource。entity 填用户指定的歌手、歌曲、专辑或版本；scope 填目录范围；filters 填硬条件；preferences 填软偏好；sort 填排序；exclusions 填明确排除的 URI；limit 通常为 1。未指定的条件使用空值或空数组，不猜测。换歌时排除当前歌曲 URI（${agentState.playbackState.currentTrack?.uri ?? agentState.currentTrack?.uri ?? '无'}）。接受有效提议使用 ACCEPTED_PROPOSAL，否则 CURRENT_TURN。延续上次范围才使用 continueSelection=true。\n\n`)
