@@ -9,6 +9,9 @@ const withTrack = { currentTrack: track, playbackState: { status: 'playing', cur
 
 test('router: playback control exact phrases', () => {
   assert.equal(routeByRules({ userMessage: '暂停', ...withTrack }).action.command, 'PAUSE')
+  assert.equal(routeByRules({ userMessage: '不想听了', ...withTrack }).action.command, 'PAUSE')
+  assert.equal(routeByRules({ userMessage: '不听了', ...withTrack }).action.command, 'PAUSE')
+  assert.equal(routeByRules({ userMessage: '不想听这首了', ...withTrack }), null)
   assert.equal(routeByRules({ userMessage: '下一首', ...withTrack }).action.command, 'NEXT')
   assert.equal(routeByRules({ userMessage: '继续播放', ...withTrack }).action.command, 'RESUME')
   assert.equal(routeByRules({ userMessage: '上一首', ...withTrack }).action.command, 'PREVIOUS')

@@ -29,7 +29,7 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
         const extracted = await extractor({
           userMessage: input.userMessage,
           assistantResponse: assistantMessage.content,
-          conversationContext: input.conversationHistory ?? [],
+          conversationContext: (input.conversationHistory ?? []).slice(-4).map(({ role, content }) => ({ role, content })),
           currentTrack: track,
           existingFacts,
         })
