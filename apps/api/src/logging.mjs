@@ -151,6 +151,10 @@ function describe(entry) {
   if (entry.category === 'conversation' && (entry.event?.startsWith('music_') || entry.event?.startsWith('agent_music_') || entry.event === 'agent_track_played')) {
     return `【Music Tool｜${safe(entry.tool)}】${musicToolStepName(entry.event)}；Action ${safe(entry.actionId)}；${compactBusinessData(entry)}。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
   }
+  if (entry.category === 'track_material') {
+    const { timestamp, level, source, category, event, ...rest } = entry
+    return `歌曲素材 ${safe(event)}：${JSON.stringify(rest)}`
+  }
   return `记录事件“${safe(entry.event)}”。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
 }
 
