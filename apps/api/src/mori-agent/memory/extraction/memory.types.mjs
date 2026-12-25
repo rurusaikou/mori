@@ -10,7 +10,7 @@ export const MEMORY_SCHEMA = {
       attribute: { anyOf: [{ type: 'string' }, { type: 'null' }] }, content: { type: 'string' },
       confidence: { type: 'number' }, evidence: { type: 'string' },
       supersedesId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-    }, required: ['category', 'dimension', 'attribute', 'content', 'confidence', 'evidence', 'supersedesId'], additionalProperties: false } },
+    }, required: ['category', 'dimension', 'attribute', 'content', 'evidence'], additionalProperties: false } },
     moments: { type: 'array', maxItems: 1, items: { type: 'object', properties: {
       summary: { type: 'string' }, userReflection: { anyOf: [{ type: 'string' }, { type: 'null' }] },
       confidence: { type: 'number' }, evidence: { type: 'string' },
@@ -36,7 +36,7 @@ export function validateMemoryOutput(value, input) {
     if (!['preference', 'dislike', 'music_fact'].includes(fact.category)) throw new Error('fact.category 无效')
     if (fact.dimension != null) text(fact.dimension, 'fact.dimension')
     if (fact.attribute != null) text(fact.attribute, 'fact.attribute')
-    text(fact.content, 'fact.content'); confidence(fact.confidence); explicitEvidence(fact.evidence, input.userMessage)
+    text(fact.content, 'fact.content'); if (fact.confidence != null) confidence(fact.confidence); explicitEvidence(fact.evidence, input.userMessage)
     if (fact.supersedesId != null && !(input.existingFacts ?? []).some((item) => item.id === fact.supersedesId)) throw new Error('supersedesId 必须来自 existingFacts')
     return fact
   })

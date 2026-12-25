@@ -49,7 +49,7 @@ export async function resolveSearchCandidates({ library, search, query, target, 
   return matched
 }
 /** Rank only observed metadata/features. Missing measurements are not filled by a model. */
-export function rankRecommendations({ candidates, library, featuresByIsrc = {}, profile = null, conditions = null, excluded = [], preferred = [] }) {
+export function rankRecommendations({ candidates, library, featuresByIsrc = {}, profile = null, conditions = null, excluded = [], preferred = [], recent = [], random = Math.random }) {
   const tracks = eligibleTracks(candidates, excluded).filter((t) => matchesMusicTarget(t, conditions?.target))
   const artistCounts = new Map()
   for (const t of eligibleTracks(library)) { const key = normalizeMusicSearchText(t.artist); artistCounts.set(key, (artistCounts.get(key) ?? 0) + 1) }
@@ -75,6 +75,9 @@ export function rankRecommendations({ candidates, library, featuresByIsrc = {}, 
     if (track.catalogSource === 'user_library') { score += 1; reasons.push('歌曲来自已读取的个人曲库') }
     if (frequency) { score += Math.min(1, Math.log1p(frequency) / 4); reasons.push(`该歌手在个人曲库中有 ${frequency} 首不同曲目`) }
     if (preferred.includes(track.uri)) { score += 3; reasons.push('用户曾明确喜欢这首歌') }
+    const recentIndex = recent.indexOf(track.uri)
+    if (recentIndex >= 0) { score -= Math.max(0.5, 3 - recentIndex * 0.5); reasons.push('近期已播放，降权以增加多样性') }
+    score += random() * 0.8
     if (conditions?.target) reasons.push('歌曲元数据符合本轮明确目录约束')
     if (matchedFeatures.some((f) => f.source === 'REQUEST')) reasons.push('按已有歌曲特征与本轮目标的距离排序')
     if (matchedFeatures.some((f) => f.source === 'USER_PROFILE')) reasons.push('按已有歌曲特征与个人曲库画像的距离排序')
