@@ -100,8 +100,8 @@ function buildRuntimeContext(state, knowledgeAvailability, timePlacement) {
   for (const item of (state.conversationState?.musicKnowledge ?? []).filter((value) => !value.expiresAt || Date.parse(value.expiresAt) > now).slice(-4)) {
     const entity = [item.entity?.artist, item.entity?.name].filter(Boolean).join(' / ')
     const facts = (item.facts ?? []).map((fact) => `${fact.predicate}=${fact.value}（${fact.source}）`).join('；')
-    const content = (item.content ?? []).map((entry) => `${clip(entry.text, 360)}（${entry.source}）`).join('；')
-    lines.push(`已验证音乐知识：${clip(entity, 160)}；范围=${item.aspect}；${clip([facts, content].filter(Boolean).join('；'), 620)}；查询时间=${item.retrievedAt}`)
+    const content = (item.content ?? []).map((entry) => `${clip(entry.text, item.aspect === 'lyrics' ? 2400 : 600)}（${entry.source}）`).join('；')
+    lines.push(`已验证音乐知识：${clip(entity, 160)}；范围=${item.aspect}；${clip([facts, content].filter(Boolean).join('；'), item.aspect === 'lyrics' ? 2600 : 800)}；查询时间=${item.retrievedAt}`)
   }
   return lines.join('\n')
 }
