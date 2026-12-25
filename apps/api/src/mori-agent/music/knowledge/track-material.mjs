@@ -3,15 +3,16 @@ const logInfo = (category, event, data) => { console.log(`[track_material] ${eve
 // 歌曲聊天素材预取：切歌后异步拉 LRCLIB 歌词摘录 + 中文维基背景，
 // 缓存在进程内，下一轮对话注入 Context。查不到就没有素材，不编造。
 const cache = new Map()
-const pending = new Set()
+const pending = new Map()
 
 export function getTrackMaterial(uri) { return uri ? cache.get(uri) ?? null : null }
 
 export function prefetchTrackMaterial(track, { fetchImpl = fetch } = {}) {
-  if (!track?.uri || !track.title || cache.has(track.uri) || pending.has(track.uri)) return
-  pending.add(track.uri)
+  if (!track?.uri || !track.title) return Promise.resolve(null)
+  if (cache.has(track.uri)) return Promise.resolve(cache.get(track.uri))
+  if (pending.has(track.uri)) return pending.get(track.uri)
   logInfo('track_material', 'prefetch_started', { uri: track.uri, title: track.title, artist: track.artist ?? null })
-  ;(async () => {
+  const task = (async () => {
     const records = []
     const entity = { type: 'track', name: track.title, ...(track.artist ? { artist: track.artist } : {}) }
     try {
@@ -36,5 +37,8 @@ export function prefetchTrackMaterial(track, { fetchImpl = fetch } = {}) {
     logInfo('track_material', 'prefetch_completed', { uri: track.uri, title: track.title, recordCount: records.length, records: records.map(r => ({ aspect: r.aspect, source: r.content[0]?.source, text: r.content[0]?.text })) })
     if (records.length) cache.set(track.uri, records)
     pending.delete(track.uri)
+    return records.length ? records : null
   })()
+  pending.set(track.uri, task)
+  return task
 }

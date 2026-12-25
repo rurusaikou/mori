@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { json, readRequestJson } from '../http.mjs'
 import { capabilityStage } from '../mori-agent/infrastructure/logger.mjs'
 import { classifyActionResult, validateActionResult } from './action-result-contract.mjs'
+import { prefetchTrackMaterial } from '../mori-agent/music/knowledge/track-material.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
 const contentTypes = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' }
@@ -210,6 +211,8 @@ async function storeActionResult(request, response, memory) {
     pending.lifecycle = 'PROCESSING_RESULT'
     claimed = pending
     const observedTrack = input.observedPlayback?.track ?? null
+    // 歌曲一播起来就预取歌词/背景素材，不等用户开口问。
+    if (input.outcome === 'SUCCESS') prefetchTrackMaterial(input.selectedTrack ?? observedTrack)
     // 回写属于原 Agent Run 的后半段，必须沿用签发动作时的版本与关联 ID；即使没有配置
     // Memory Repository，也要记录用户最终看到的文案，才能与 planned response 正确对照。
     const routeLogRun = pending.runId ? {
