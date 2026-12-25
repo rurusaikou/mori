@@ -65,6 +65,8 @@ function buildRuntimeContext(state, knowledgeAvailability, timePlacement) {
   if (scope) lines.push(`上次选歌范围（仅供用户要求继续选歌时继承，不是授权）：${clip(scope.queryText ?? scope.query?.entity?.title ?? '', 120)}`)
   if (scope?.taskId && scope.lastResult) lines.push(`历史选歌任务：${scope.taskId}；状态=${scope.status}；目录验收=${scope.lastResult.satisfaction}；覆盖=${scope.lastResult.coverage.completeness}；已检查来源=${scope.lastResult.coverage.sourcesSearched.join(',') || '无'}；满足=${clip(scope.lastResult.evidence.matchedConditions.join('；'), 220) || '无'}；未满足=${clip(scope.lastResult.evidence.unmetConditions.join('；'), 180) || '无'}；无法核实=${clip(scope.lastResult.evidence.unverifiedConditions.join('；'), 180) || '无'}。该目录证据可用于解释本次选择，但不得扩展成未检索的音乐知识。`)
   if (state.conversationFocus) lines.push(`最近讨论的歌曲：${describeTrack(state.conversationFocus)}`)
+  const currentUri = state.playbackState.currentTrack?.uri
+  if (currentUri && state.conversationFocus?.uri && state.conversationFocus.uri !== currentUri) lines.push(`注意：当前播放已切换为《${state.playbackState.currentTrack.title}》，与最近讨论的歌曲不同。用户说“这首歌”时指当前播放的《${state.playbackState.currentTrack.title}》，不要沿用上一首的话题。`)
   if (state.conversationState?.pendingProposal) lines.push(`待用户确认的音乐建议：${state.conversationState.pendingProposal.type} / ${state.conversationState.pendingProposal.query}`)
   const lastAction = state.conversationHistory.findLast((message) => message.musicAction)?.musicAction ?? state.conversationState?.lastMusicSelection
   const selections = [state.conversationState?.lastMusicSelection, ...state.conversationHistory.map((message) => message.musicAction)].filter((action) => action?.type === 'music_request' && action.selectedTrack)
