@@ -32,5 +32,5 @@ test('playback command and temporary state produce no memory', async () => {
 test('rejects unsupported or non-verbatim evidence', async () => {
   assert.equal((await run({ facts: [fact()], moments: [] }, { userMessage: '' })).success, false)
   assert.equal((await run({ facts: [fact({ confidence: 2 })], moments: [] }, { userMessage: '我一直喜欢克制的编曲' })).success, false)
-  assert.equal((await run({ facts: [fact({ evidence: '模型改写的证据' })], moments: [] }, { userMessage: '我一直喜欢克制的编曲' })).success, false)
+  assert.equal((await run({ facts: [fact({ evidence: '模型改写的证据', attribute: '不存在的对象' })], moments: [] }, { userMessage: '我一直喜欢克制的编曲' })).data.facts.length, 0)
 })

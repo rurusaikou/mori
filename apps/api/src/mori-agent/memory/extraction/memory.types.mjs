@@ -36,10 +36,11 @@ export function validateMemoryOutput(value, input) {
     if (!['preference', 'dislike', 'music_fact'].includes(fact.category)) throw new Error('fact.category 无效')
     if (fact.dimension != null) text(fact.dimension, 'fact.dimension')
     if (fact.attribute != null) text(fact.attribute, 'fact.attribute')
-    text(fact.content, 'fact.content'); if (fact.confidence != null) confidence(fact.confidence); explicitEvidence(fact.evidence, input.userMessage)
+    text(fact.content, 'fact.content'); if (fact.confidence != null) confidence(fact.confidence)
+    if (!input.userMessage.includes(fact.evidence)) { if (!fact.attribute || !input.userMessage.includes(fact.attribute)) return null; fact.evidence = input.userMessage }
     if (fact.supersedesId != null && !(input.existingFacts ?? []).some((item) => item.id === fact.supersedesId)) throw new Error('supersedesId 必须来自 existingFacts')
     return fact
-  })
+  }).filter(Boolean)
   const moments = value.moments.map((moment) => {
     object(moment, 'moment'); noExtra(moment, ['summary', 'userReflection', 'confidence', 'evidence'], 'moment')
     text(moment.summary, 'moment.summary'); if (moment.userReflection != null) text(moment.userReflection, 'moment.userReflection')

@@ -351,7 +351,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const userMentionedTitles = knowledgeIssue?.evidence?.filter((item) => item.userMention).map((item) => item.title) ?? []
       const playTool = state.toolDefinitions.find((tool) => (tool.name ?? tool.function?.name) === 'play_music')
       if (!firstResponse.toolCalls.length && !correction && playTool && process.env.MORI_ACTION_REPAIR !== 'off'
-        && (playbackIssue || userMentionedTitles.length)) {
+        && (playbackIssue || knowledgeIssue?.titles?.length)) {
         capabilityStage(logRun, 'agent_action_repair_started', { titles: userMentionedTitles, playbackIssue: Boolean(playbackIssue) })
         const actionAttempt = await attemptDecision({
           messages: [...state.messages,
