@@ -75,3 +75,28 @@ test('action repair: fake-play reply is retried into a real play_music call', as
   assert.equal(calls, 2)
   assert.equal(result.action?.type, 'music_request')
 })
+
+test('action repair never changes the requested title or turns a discussion or veto into playback', async () => {
+  for (const [previous, userMessage, expectedCalls] of [
+    ['我想听纯友谊', '怎么不播放？', 2],
+    ['我喜欢纯友谊', '接着聊聊', 1],
+    ['我想听纯友谊', '别播放了', 1],
+  ]) {
+    let calls = 0
+    const agent = createMoriAgent(async request => {
+      if (++calls === 1) return { content: '已经帮你播放了《纯友谊》。', toolCalls: [], model: 'test' }
+      assert.equal(request.toolChoice, 'auto')
+      assert.equal(request.messages.at(-1).content, userMessage)
+      return { content: '', model: 'test', toolCalls: [{ id: 'other', name: 'play_music', arguments: { title: '另一首歌' } }] }
+    }, { runtime: 'langgraph', persona: 'Mori', musicSearchMode: 'library' })
+    const result = await agent.execute({
+      userMessage, currentTrack: null,
+      conversationHistory: [{ role: 'user', content: previous }, { role: 'assistant', content: '好呀。' }],
+      playbackState: { status: 'none', currentTrack: null, availability: 'ready' },
+    })
+    assert.ok(result.success, result.error)
+    assert.equal(calls, expectedCalls)
+    assert.ok(!result.action)
+    assert.doesNotMatch(result.finalResponse, /已经帮你播放/)
+  }
+})

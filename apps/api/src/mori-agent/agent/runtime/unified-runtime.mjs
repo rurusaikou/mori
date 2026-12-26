@@ -16,16 +16,16 @@ import { agentStep } from '../state/agent-types.mjs'
 import { capabilityObservation, capabilityStage, observabilityMode } from '../../infrastructure/logger.mjs'
 import { MORI_AGENT_PROMPT_VERSION, UNIFIED_TOOL_PROMPT, UNIFIED_READ_RESPONSE_PROMPT } from '../../response/generation/prompts.mjs'
 import {
-  isMusicFactCorrection, musicFactIssue, musicTitleEvidence, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
+  claimsPlaybackStarted, isMusicFactCorrection, musicFactIssue, musicTitleEvidence, playbackFactIssue, safeMusicCorrectionResponse, safeMusicFactResponse,
   safePlaybackFallback,
 } from '../../response/validation/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
 import { loadMoriPersona } from '../../persona/persona-loader.mjs'
-import { isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionResponse } from '../policy/action-policy.mjs'
+import { explicitlyForbidsMusicAction, isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionResponse } from '../policy/action-policy.mjs'
 import { normalizeConditions, recordFeedback } from '../../music/catalog/music-request.mjs'
 import { createAgentState } from '../state/state.mjs'
 import { clientAction, completeRun, createRuntimeTools, prepareRelevantMemory, safeToolResponse, validateRuntimeOptions } from './runtime-support.mjs'
-import { routeByRules } from './router-rules.mjs'
+import { explicitSearchQuery, routeByRules } from './router-rules.mjs'
 
 const value = () => Annotation()
 const UnifiedState = Annotation.Root({
@@ -301,7 +301,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       // 但已经是一个动作候选；再次让模型决策可能产生第二个副作用意图，必须失败关闭。
       if (!contract.valid && firstResponse.toolCalls.length === 0) {
         const protocolFailure = contract.reason === 'PUBLIC_PROTOCOL_OUTPUT'
-        const retryMessages = protocolFailure || contract.reason === 'INVALID_TOOL_SCHEMA'
+        const retryMessages = protocolFailure
           ? [{ ...state.messages[0], content: `${state.messages[0].content}\n\n上次输出协议无效。需要操作时只通过原生 Tool Call 提交参数，不在正文写 JSON。` }, ...state.messages.slice(1)]
           : compactRetryMessages(state.messages)
         capabilityStage(logRun, 'agent_decision_retry_started', {
@@ -326,6 +326,33 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         contract = retryContract
       }
 
+      // 仅复核上一轮未落实的明确点播。不能把知识缺失或模型自拟的歌名当作授权。
+      const playTool = state.toolDefinitions.find(tool => tool.name === 'play_music')
+      const { conversationHistory, playbackState, userMessage } = state.agentState
+      const previousUser = conversationHistory.at(-2)
+      const lastReply = conversationHistory.at(-1)
+      if (playTool && contract.valid && attempts.length === 1 && !firstResponse.toolCalls.length
+        && process.env.MORI_ACTION_REPAIR !== 'off' && playbackState.status === 'none' && playbackState.availability === 'ready'
+        && previousUser?.role === 'user' && lastReply?.role === 'assistant' && !lastReply.musicAction
+        && claimsPlaybackStarted(firstResponse.content) && !isMusicFactCorrection(userMessage)
+        && !explicitlyForbidsMusicAction(userMessage, 'search_music')) {
+        const [target, other] = musicTitleEvidence(firstResponse.content, state.agentState)
+        if (target && !other && explicitSearchQuery(previousUser.content, target.title) === target.title) {
+          // 使用原始用户消息重新决策，允许直接回答。只有同一首歌能进入下游通用授权流程。
+          const retry = await attemptDecision({
+            ...initialRequest, tools: [playTool],
+            messages: [{ ...state.messages[0], content: state.messages[0].content + '\n上一轮点播没有播放确认。根据最新用户消息决定是否仍需点播，意图不明时只回复。' }, ...state.messages.slice(1)],
+          }, 'action_repair')
+          const response = decisionResponse(retry.response)
+          const checked = validateDecisionContract(response, retry.response.completion, [playTool], musicToolSchemaMode)
+          attempts.push(attemptLogData(retry, checked))
+          const call = response.toolCalls[0]
+          if (checked.valid && (!call || (call.name === 'play_music' && call.arguments?.title === target.title))) {
+            selectedAttempt = retry
+            firstResponse = response
+          }
+        }
+      }
       logRun.model = selectedAttempt.response.model
       if (!contract.valid) {
         capabilityStage(logRun, 'agent_unified_model_invalid', {

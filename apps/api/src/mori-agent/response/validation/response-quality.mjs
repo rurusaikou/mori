@@ -92,9 +92,10 @@ function claimsTrackChanged(value) {
     || /(?:下一首|上一首).{0,6}(?:已经|已)开始播放/u.test(value)
 }
 
-function claimsPlaybackStarted(value) {
+export function claimsPlaybackStarted(value) {
   if (/(?:没有|没|尚未|还未|还没|不能|无法|并未).{0,12}(?:播放|开始播放)/u.test(value)) return false
-  return /(?:已经|已|刚刚)(?:为你|给你|帮你)?(?:播放|放)(?:了|上了|.{1,16}(?:了|起来了))/u.test(value)
+  return /(?:已经|刚刚|真的|确实)(?:为你|给你|帮你)?(?:播放|播)了/u.test(value)
+    || /(?:已经|已|刚刚)(?:为你|给你|帮你)?(?:播放|放)(?:了|上了|.{1,16}(?:了|起来了))/u.test(value)
     || /(?:已经|已)(?:为你|给你|帮你)?.{0,10}开始播放/u.test(value)
 }
 

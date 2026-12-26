@@ -1,4 +1,4 @@
-> 2026-12-20：Architecture v2.0 领域迁移进行中；当前实现与未完成事项见 `docs/ARCHITECTURE_V2_MIGRATION.md`。旧认知目录说明仅作历史参考。
+> Architecture v2.0 当前实现见 [系统架构](docs/02_SYSTEM_ARCHITECTURE.md)，迁移决策与遗留事项见 [技术治理](docs/09_TECHNICAL_GOVERNANCE.md)。旧认知目录说明仅作历史参考。
 
 Development Guidelines
 

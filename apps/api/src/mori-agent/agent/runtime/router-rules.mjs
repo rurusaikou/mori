@@ -63,11 +63,15 @@ export function routeByRules(input) {
   return null
 }
 
-function explicitSearchQuery(message) {
+// 只有复核丢失的点播时才有已知歌名可供比对。普通路由仍要求明确的书名号。
+export function explicitSearchQuery(message, knownTitle = null) {
   if (/[?？]$/u.test(message)) return null
   // 《歌名》和“歌手 的 歌名”是明确指定，条件词检查只用于无标题的模糊请求，
   // 避免《晴天》这类标题本身含场景词被误杀。
-  const titled = message.match(/^(?:播放|放|听|来一首|放一首|我想听|我要听)\s*《([^》]{1,60})》[。！!]?$/u)
+  const candidate = knownTitle && message.endsWith(knownTitle)
+    ? message.slice(0, -knownTitle.length) + '《' + knownTitle + '》'
+    : message
+  const titled = candidate.match(/^(?:播放|放|听|来一首|放一首|我想听|我要听)\s*《([^》]{1,60})》[。！!]?$/u)
   if (titled) return titled[1].trim()
   const byArtist = message.match(/^(?:播放|放|听|我想听|我要听)\s*(.{1,30}?)\s*的\s*(.{1,40}?)[。！!]?$/u)
   if (byArtist && !/歌|音乐|曲子$/u.test(byArtist[2])) return `${byArtist[1].trim()} ${byArtist[2].trim()}`
