@@ -61,6 +61,11 @@ export async function sendCompanionMessage(
       validateV2Action(agentResult.action)
       if (Date.now() >= (agentResult.action.executeBefore ?? 0)) {
         execution = { outcome: 'TIMEOUT', selectedTrack: null, observedPlayback: null, errorCode: 'ACTION_EXPIRED', failedStage: 'AUTHORIZATION', diagnostics: { retryable: false } }
+      } else if (agentResult.action.type === 'music_request' && agentResult.action.intent === 'RECOMMEND') {
+        // 本会话最近成功的选歌才用于降权。task 只描述检索范围，不能证明播放成功。
+        const recentUris = messages.slice().reverse().flatMap(({ musicAction }) =>
+          musicAction?.outcome === 'SUCCESS' && musicAction.selectedTrack?.uri ? [musicAction.selectedTrack.uri] : [])
+        execution = await executeAction({ ...agentResult.action, recentUris })
       } else execution = await executeAction(agentResult.action)
     } catch (error) {
       execution = { outcome: 'EXECUTION_FAILED', selectedTrack: null, observedPlayback: null, errorCode: 'CLIENT_EXECUTION_FAILED', failedStage: 'AUTHORIZATION', diagnostics: { retryable: false } }
@@ -354,6 +359,7 @@ export type MusicRequestAction = {
   task?: MusicTask
   musicQuery?: MusicQuery
   preferredUris?: string[]
+  recentUris?: string[]
   agentRunId?: string
   promptVersion?: string
   actionType?: 'MUSIC_SEARCH' | 'MUSIC_RECOMMEND'

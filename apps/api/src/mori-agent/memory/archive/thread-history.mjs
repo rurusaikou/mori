@@ -13,6 +13,8 @@ function append(previous, turns) {
 export function createThreadHistory(checkpointer = new MemorySaver()) {
   const channels = Annotation.Root({
     history: Annotation({ reducer: append, default: () => ({ history: [], summary: '' }) }),
+    lastPlayback: Annotation(),
+    pendingProposal: Annotation(),
   })
   const graph = new StateGraph(channels)
     .addNode('commit', () => ({})).addEdge(START, 'commit').addEdge('commit', END)
@@ -22,15 +24,22 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
   return {
     async read(key) {
       await writes.get(key)
-      return (await graph.getState(config(key))).values.history
+      const { history, lastPlayback, pendingProposal } = (await graph.getState(config(key))).values
+      return history && { ...history, lastPlayback, pendingProposal }
     },
-    async save(key, user, reply, at, seed = []) {
+    async save(key, user, reply, at, seed = [], playback = null, pendingProposal = null) {
       // 同一进程内按完成顺序串行提交，避免两次追加从同一个旧快照分叉。
       const next = (writes.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
         // 初次迁移只接收历史文本，不允许客户端把动作、身份或回调写进快照。
         const initial = seed.length && !(await graph.getState(config(key))).values.history
           ? seed.slice(-12).map(({ role, content }) => ({ role, content, at: null })) : []
-        await graph.invoke({ history: [
+        // 旧观察只用于解释当时的发言，不能替代下一轮的实时播放器状态。
+        const track = playback?.currentTrack ?? playback?.track
+        const lastPlayback = playback ? {
+          status: playback.status ?? (playback.isPlaying ? 'playing' : track ? 'paused' : 'none'),
+          track: track ? { uri: track.uri, title: track.title, artist: track.artist } : null,
+        } : null
+        await graph.invoke({ lastPlayback, pendingProposal, history: [
           ...initial,
           { role: 'user', content: user, at },
           { role: 'assistant', content: reply, at: new Date().toISOString() },

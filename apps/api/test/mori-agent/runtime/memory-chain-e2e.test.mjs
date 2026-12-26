@@ -37,7 +37,7 @@ test('memory chain: extract candidate, confirm in settings, recall next turn', a
   })
   assert.equal(processed.processed, true)
   assert.equal(repository.facts[0].status, 'candidate', '抽取事实必须是 candidate，不自动确认')
-  assert.equal(repository.facts[0].createdAt, repository.facts[0].createdAt)
+  assert.ok(Number.isFinite(Date.parse(repository.facts[0].createdAt)))
 
   // candidate 阶段不进 Context
   let seenSystem = ''
@@ -51,6 +51,7 @@ test('memory chain: extract candidate, confirm in settings, recall next turn', a
   await repository.confirmMemory(repository.facts[0].id)
   await agent.execute({ ...base, userMessage: '来首歌' })
   assert.match(seenSystem, /用户喜欢徐佳莹/)
+  assert.doesNotMatch(seenSystem, /置信度=|证据 ID=/)
 })
 
 test('action repair: fake-play reply is retried into a real play_music call', async () => {

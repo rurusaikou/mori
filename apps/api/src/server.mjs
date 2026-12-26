@@ -96,10 +96,11 @@ const songUnderstandingAgent = createSongUnderstandingAgent({
 const musicKnowledgeProviders = createMusicKnowledgeProviders()
 logInfo('music_knowledge', 'provider_availability', { musicKnowledge: musicKnowledgeProviderAvailability(musicKnowledgeProviders) })
 const musicKnowledgeLookup = createMusicKnowledgeLookup({
+  prefetch: process.env.MORI_TRACK_BACKGROUND_PREFETCH === 'true',
   providers: musicKnowledgeProviders, cache: trackInsightRepository, logInfo, logError,
 })
 const handleAgentRequest = createAgentRoutes({
-  threads: createThreadHistory(threadSaver),
+  threads: createThreadHistory(threadSaver), musicKnowledgeLookup,
   productAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, musicSearchMode: 'library', musicToolSchemaMode: process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'legacy' ? 'legacy' : process.env.MORI_MUSIC_TOOL_SCHEMA_MODE === 'compact' ? 'compact' : 'flat', memoryRepository, memoryUserId, songUnderstandingAgent, musicKnowledgeLookup }),
   playgroundAgent: createMoriAgent(structuredLlm, { agentLlm: conversationLlm, logSource: 'debug' }),
   memoryRepository,

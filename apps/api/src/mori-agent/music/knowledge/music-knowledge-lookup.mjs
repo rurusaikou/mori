@@ -12,7 +12,7 @@ const KNOWN_ASPECTS = new Set(['facts', 'background', 'lyrics', 'interpretation'
  * 一个确定性的 Knowledge Lookup：Cache First、最多一个主 Provider 和一个补充 Provider，
  * 共用同一 deadline。这里不调用 LLM，避免读取型 Tool 形成第三次模型调用。
  */
-export function createMusicKnowledgeLookup({ providers = {}, cache = createTrackInsightRepository(), totalBudgetMs = 3_000, providerBudgetMs = 1_800, now = () => Date.now(), logInfo = () => {}, logError = () => {} } = {}) {
+export function createMusicKnowledgeLookup({ providers = {}, prefetch = false, cache = createTrackInsightRepository(), totalBudgetMs = 3_000, providerBudgetMs = 1_800, now = () => Date.now(), logInfo = () => {}, logError = () => {} } = {}) {
   const inFlight = new Map()
   const lookupMusicKnowledge = async function lookupMusicKnowledge(rawQuery) {
     const query = normalizeKnowledgeQuery(rawQuery)
@@ -33,6 +33,27 @@ export function createMusicKnowledgeLookup({ providers = {}, cache = createTrack
   // Tool 注册、启动日志与 Lookup 必须读取同一份能力摘要；不能因为依赖对象存在
   // 就把未授权 Provider 或尚无数据源的 aspect 暴露给模型。
   lookupMusicKnowledge.availability = musicKnowledgeProviderAvailability(providers)
+  // 歌曲背景需要 Wikidata 的演唱关系及 Wikipedia 对应页面。两端均可缓存才值得预取。
+  const canPrefetch = prefetch && [providers.wikidata, providers.wikipedia].every(provider =>
+    provider?.usage?.llmInputAllowed === true && provider.usage.cacheAllowed === true)
+  function backgroundQuery(track) {
+    if (!canPrefetch || !track?.title?.trim() || !track.artist?.trim()) return null
+    return { entity: { type: 'track', name: track.title, artist: track.artist }, aspect: 'background' }
+  }
+  lookupMusicKnowledge.prefetchBackground = async track => {
+    try {
+      const query = backgroundQuery(track)
+      if (query) await lookupMusicKnowledge(query)
+    } catch (error) {
+      logError('music_knowledge', 'prefetch_failed', error)
+    }
+  }
+  lookupMusicKnowledge.cachedBackground = track => {
+    const query = backgroundQuery(track)
+    if (!query) return null
+    try { return cache.getKnowledge?.(knowledgeCacheKey(normalizeKnowledgeQuery(query))) ?? null }
+    catch { return null }
+  }
   return lookupMusicKnowledge
 }
 

@@ -37,7 +37,8 @@ export function validateMemoryOutput(value, input) {
     if (fact.dimension != null) text(fact.dimension, 'fact.dimension')
     if (fact.attribute != null) text(fact.attribute, 'fact.attribute')
     text(fact.content, 'fact.content'); if (fact.confidence != null) confidence(fact.confidence)
-    if (!input.userMessage.includes(fact.evidence)) { if (!fact.attribute || !input.userMessage.includes(fact.attribute)) return null; fact.evidence = input.userMessage }
+    // 对象名称相同不能证明偏好方向，不能用整条消息替模型补证据。
+    if (typeof fact.evidence !== 'string' || !fact.evidence.trim() || !input.userMessage.includes(fact.evidence)) return null
     if (fact.supersedesId != null && !(input.existingFacts ?? []).some((item) => item.id === fact.supersedesId)) throw new Error('supersedesId 必须来自 existingFacts')
     return fact
   }).filter(Boolean)

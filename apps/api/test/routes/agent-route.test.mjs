@@ -19,7 +19,8 @@ test('archives a client action as pending and replaces it with the confirmed fin
   const threads = createThreadHistory()
   const threadId = crypto.randomUUID()
   const key = JSON.stringify(['user-1', threadId])
-  const route = createAgentRoutes({ threads, productAgent, playgroundAgent: productAgent, memoryRepository: repository, memoryUserId: 'user-1', postTurnMemoryProcessor: { process: async (value) => { processed.push(value) } } })
+  const prefetched = []
+  const route = createAgentRoutes({ threads, musicKnowledgeLookup: { prefetchBackground: track => prefetched.push(track.uri) }, productAgent, playgroundAgent: productAgent, memoryRepository: repository, memoryUserId: 'user-1', postTurnMemoryProcessor: { process: async (value) => { processed.push(value) } } })
   const initial = await call(route, '/agent/run', { threadId, userMessage: '切歌', currentTrack: { uri: 'spotify:track:a', title: 'A', artist: '歌手 A' }, timeZone: 'Asia/Tokyo' })
   assert.equal(await threads.read(key), undefined)
 
@@ -59,6 +60,7 @@ test('archives a client action as pending and replaces it with the confirmed fin
   const duplicate = await call(route, '/agent/action-result', confirmedPayload)
   assert.equal(duplicate.status, 200)
   assert.equal(duplicate.body.duplicate, true)
+  assert.deepEqual(prefetched, ['spotify:track:b'])
   assert.deepEqual((await threads.read(key)).history.map(t => t.content), ['切歌', '切到下一首。'])
   const conflict = await call(route, '/agent/action-result', { ...confirmedPayload, finalResponse: '冲突结果' })
   assert.equal(conflict.status, 409)

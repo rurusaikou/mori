@@ -39,7 +39,8 @@ export function createMemoryConsolidation({ repository, userId, extractor, candi
             for (const fact of extracted.data.facts) {
               const source = sourceFor(fact)
               if (!source) continue
-              await repository.upsertMusicFact({ ...fact, userId, sourceMessageId: source.id, track, confirmed: false, createdAt: source.created_at })
+              await repository.upsertMusicFact({ ...fact, userId, sourceMessageId: source.id,
+                track: fact.dimension === 'track' ? track : null, confirmed: false, createdAt: source.created_at })
               factCount++
             }
             for (const moment of extracted.data.moments) {

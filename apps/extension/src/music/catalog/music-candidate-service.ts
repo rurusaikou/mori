@@ -121,7 +121,7 @@ async function findMusicCandidates(request: MusicRequestAction) {
   }
   const rankingStartedAt = Date.now()
   trace('music_recommendation_ranking_started', { candidateCount: candidates.length, preferredCount: request.preferredUris?.length ?? 0, excludedCount: query.exclusions.uris.length })
-  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: { target, features: query.preferences }, excluded: query.exclusions.uris, preferred: request.preferredUris, recent: request.task?.selectedUris ?? [] })
+  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: { target, features: query.preferences }, excluded: query.exclusions.uris, preferred: request.preferredUris, recent: request.recentUris ?? [] })
   trace('music_recommendation_ranking_completed', {
     rankedCount: ranked.length, durationMs: Date.now() - rankingStartedAt,
     topCandidates: ranked.slice(0, 3).map((entry) => ({ ...trackSummary(entry.track), score: Number(entry.score.toFixed(3)), reasons: entry.evidence.reasons, missingFeatures: entry.evidence.missingFeatures, matchedFeatures: entry.evidence.matchedFeatures })),

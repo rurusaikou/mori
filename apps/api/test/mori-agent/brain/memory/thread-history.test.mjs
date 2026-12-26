@@ -4,6 +4,28 @@ import { MemorySaver } from '@langchain/langgraph'
 import { createThreadHistory } from '../../../../src/mori-agent/memory/archive/thread-history.mjs'
 import { createMemoryConsolidation } from '../../../../src/mori-agent/memory/lifecycle/consolidation.mjs'
 import { validateMemoryInput } from '../../../../src/mori-agent/memory/extraction/memory.types.mjs'
+import { fitHistoryToBudget } from '../../../../src/mori-agent/agent/context/context-budget.mjs'
+
+test('history bytes bound even multilingual input and keep complete code points', () => {
+  const messages = Array.from({ length: 40 }, () => ({ role: 'user', content: '🎵你'.repeat(500) }))
+  const history = fitHistoryToBudget(messages)
+  const text = history.map(item => item.content).join('')
+  assert.ok(text.length > 0 && Buffer.byteLength(text) <= 7200)
+  assert.ok(text.isWellFormed())
+})
+
+test('only compact observations and the current proposal survive a save', async () => {
+  const threads = createThreadHistory()
+  const proposal = { type: 'RECOMMEND', query: '爵士', status: 'AWAITING_CONFIRMATION' }
+  const at = new Date().toISOString()
+  await threads.save('t', '周末了', '听点爵士？', at, [], { status: 'playing', currentTrack: { title: 'A', artist: 'B', uri: 'track:a', privateField: 'hidden' } }, proposal)
+  const snapshot = await threads.read('t')
+  assert.deepEqual(snapshot.pendingProposal, proposal)
+  assert.equal(snapshot.lastPlayback.track.title, 'A')
+  assert.ok(!JSON.stringify(snapshot).includes('hidden'))
+  await threads.save('t', '不用了', '好', at)
+  assert.equal((await threads.read('t')).pendingProposal, null)
+})
 
 test('same saver restores bounded text without re-running an Agent', async () => {
   const saver = new MemorySaver()

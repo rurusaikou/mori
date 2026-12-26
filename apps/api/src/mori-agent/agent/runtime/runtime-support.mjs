@@ -31,7 +31,10 @@ export async function prepareRelevantMemory(state, options, focusTrack = state.c
           ? repository.retrieveAssociations({ userId: options.memoryUserId, trackUri: focusTrack?.uri ?? null, limit: 5 })
           : Promise.resolve([])])
       : [await repository.search(query), [], []]
-    const matches = usesServerMemory ? composeRelevantMemory(candidateMatches, { limit: 5, factLimit: 2, momentLimit: 2 }) : candidateMatches
+    // 推荐工具和 Prompt 共用这份 Context，在分流前隔离未确认、已删除及被替代的事实。
+    const matches = usesServerMemory
+      ? composeRelevantMemory(candidateMatches.filter(item => item.status?.toLowerCase() === 'confirmed'), { limit: 5, factLimit: 2, momentLimit: 2 })
+      : candidateMatches
     return { query, matches, tasteProfile, associations, source: usesServerMemory ? 'SERVER_MEMORY' : 'LOCAL_MEMORY' }
   } catch {
     // 相关记忆是增强上下文，不是回复成功条件。检索失败保持空结果，由显式 Tool 在确有

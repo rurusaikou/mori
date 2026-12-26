@@ -10,15 +10,14 @@ import { fileURLToPath } from 'node:url'
 import { json, readRequestJson } from '../http.mjs'
 import { capabilityStage } from '../mori-agent/infrastructure/logger.mjs'
 import { classifyActionResult, validateActionResult } from './action-result-contract.mjs'
-import { prefetchTrackMaterial } from '../mori-agent/music/knowledge/track-material.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
 const contentTypes = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' }
 
-export function createAgentRoutes({ productAgent, playgroundAgent, memoryRepository, memoryUserId, postTurnMemoryProcessor, threads }, env = process.env) {
+export function createAgentRoutes({ productAgent, playgroundAgent, memoryRepository, memoryUserId, postTurnMemoryProcessor, threads, musicKnowledgeLookup }, env = process.env) {
   const playgroundEnabled = env.NODE_ENV !== 'production'
   const pendingActionResults = new Map()
-  const memory = { memoryRepository, memoryUserId, postTurnMemoryProcessor, pendingActionResults, threads }
+  const memory = { memoryRepository, memoryUserId, postTurnMemoryProcessor, pendingActionResults, threads, musicKnowledgeLookup }
   return async function handleAgentRequest(request, response) {
     if (request.method === 'POST' && request.url === '/agent/run') {
       await runAgent(request, response, productAgent, memory)
@@ -75,6 +74,10 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
           return local?.role === turn.role && local.content === turn.content ? local : turn
         })
         summary = snapshot.summary
+        // 仅在客户端完全缺少会话状态时恢复提议。明确的 null 表示已取消或消费。
+        if (input.conversationState === undefined && snapshot.pendingProposal) {
+          input.conversationState = { pendingProposal: snapshot.pendingProposal }
+        }
       } else if (Array.isArray(input.conversationHistory)) seed = input.conversationHistory
     }
     const requestLogRun = { runId: 'pending', capability: 'conversation_agent', promptVersion: 'unknown', model: 'unknown', requestId, exchangeId }
@@ -167,7 +170,8 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     })
     const payload = { ...result, ...(action ? { action } : {}), exchangeId, ...(actionResultToken ? { actionResultToken } : {}) }
     if (key && result.success && !action && !abortController?.signal.aborted) {
-      void memory.threads.save(key, input.userMessage, result.finalResponse, createdAt, seed)
+      void memory.threads.save(key, input.userMessage, result.finalResponse, createdAt, seed,
+        input.playbackState, result.conversationContext?.conversationState?.pendingProposal ?? null)
         .catch(() => capabilityStage(correlatedLogRun, 'agent_history_write_failed', { exchangeId }))
     }
     if (stream) {
@@ -211,8 +215,6 @@ async function storeActionResult(request, response, memory) {
     pending.lifecycle = 'PROCESSING_RESULT'
     claimed = pending
     const observedTrack = input.observedPlayback?.track ?? null
-    // 歌曲一播起来就预取歌词/背景素材，不等用户开口问。
-    if (input.outcome === 'SUCCESS') prefetchTrackMaterial(input.selectedTrack ?? observedTrack)
     // 回写属于原 Agent Run 的后半段，必须沿用签发动作时的版本与关联 ID；即使没有配置
     // Memory Repository，也要记录用户最终看到的文案，才能与 planned response 正确对照。
     const routeLogRun = pending.runId ? {
@@ -245,8 +247,12 @@ async function storeActionResult(request, response, memory) {
     // Keep the terminal signature until the result token expires. A network retry can then be
     // acknowledged idempotently without archiving the assistant turn or running Memory twice.
     pending.lifecycle = 'SETTLED'
+    // 终态已通过幂等校验。暂停、未确认播放和仅选中的候选都不应触发外部查询。
+    if (input.outcome === 'SUCCESS' && input.observedPlayback?.isPlaying && observedTrack) {
+      void memory.musicKnowledgeLookup?.prefetchBackground?.(observedTrack)
+    }
     // 只记客户端终态。重复回写已在上游被幂等校验拦截。
-    if (pending.key) void memory.threads.save(pending.key, pending.input.userMessage, input.finalResponse.trim(), pending.createdAt, pending.seed)
+    if (pending.key) void memory.threads.save(pending.key, pending.input.userMessage, input.finalResponse.trim(), pending.createdAt, pending.seed, input.observedPlayback)
       .catch(() => capabilityStage(routeLogRun, 'agent_history_write_failed', { exchangeId: input.exchangeId }))
     pending.resultSignature = disposition.signature
     pending.settledAt = Date.now()

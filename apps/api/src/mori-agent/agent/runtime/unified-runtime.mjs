@@ -5,7 +5,6 @@ import { expandExperimentalMusicArguments, validateToolArguments, normalizeRespo
 import { recoverMusicGrounding } from '../../response/recovery/grounding-recovery.mjs'
 import { deterministicKnowledgeResponse } from '../../response/recovery/knowledge-response.mjs'
 import { knowledgeContextRecords, mergeKnowledgeContext } from '../../music/knowledge/knowledge-context.mjs'
-import { getTrackMaterial, prefetchTrackMaterial } from '../../music/knowledge/track-material.mjs'
 /**
  * Mori 默认对话主链：一次 Conversation Model 同时完成理解、表达和 Tool 选择。
  * 读取型 Tool 将真实观察送回模型收尾；Spotify 副作用只生成客户端 Action Plan，
@@ -213,10 +212,13 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
         ? { type: 'object', properties: { query: { type: 'string' }, response: { type: 'string' }, artist: { type: 'string' }, title: { type: 'string' } }, required: ['query', 'response'], additionalProperties: false }
         : TOOL_PARAMETERS.propose_music })
       toolDefinitions.push({ name: 'record_music_feedback', description: '记录用户明确表达的歌曲偏好，不执行播放。response 是自然交流文案，不宣称偏好已持久化。', parameters: TOOL_PARAMETERS.record_music_feedback })
-      const materialTrack = agentState.playbackState.currentTrack ?? agentState.currentTrack
-      let material = getTrackMaterial(materialTrack?.uri)
-      if (!material && materialTrack) material = await Promise.race([prefetchTrackMaterial(materialTrack), new Promise(r => setTimeout(() => r(null), 1500))])
-      const contextState = material ? { ...agentState, conversationState: { ...agentState.conversationState, musicKnowledge: mergeKnowledgeContext(agentState.conversationState.musicKnowledge, material) } } : agentState
+      // Context 只读已核实的缓存。预取尚未完成时不等待网络，也不把搜索摘要当成作品事实。
+      const material = knowledgeContextRecords(options.musicKnowledgeLookup?.cachedBackground?.(agentState.currentTrack))
+      const contextState = material.length ? {
+        ...agentState,
+        conversationState: { ...agentState.conversationState,
+          musicKnowledge: mergeKnowledgeContext(agentState.conversationState.musicKnowledge, material) },
+      } : agentState
       const built = buildMoriContext({ persona, state: contextState, relevantMemory, summary, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
       const effectiveToolPrompt = musicToolSchemaMode === 'flat' ? UNIFIED_TOOL_PROMPT.replace(/- 指定唯一歌曲[^\n]*\n- 用户委托 Mori 选歌[^\n]*/u, '- 用户要求播放指定歌曲或委托选歌：play_music。').replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, '【音乐操作参数】\nplay_music 只填写用户明确指定的条件；接受待确认提议用 acceptProposal，延续范围用 continueSelection，换歌用 excludeCurrentTrack。用户分享消息（如“某歌手出新歌了”）不是播放授权，先自然承接或提议，不要直接播放。title 只能填用户或 Context 中出现过的歌名，绝不凭印象编造；用户说新歌/最新但没给歌名时用 artist + latest，不填 title。否定和不爱听是反馈，先承接并询问方向，不要立刻随机放一首具体的歌。\n\n') : musicToolSchemaMode === 'compact'
         ? UNIFIED_TOOL_PROMPT.replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, `【音乐操作参数】
@@ -236,7 +238,11 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           conversationHistory: { status: agentState.conversationHistory.length ? 'COLLECTED' : 'NO_RESULT', count: agentState.conversationHistory.length, durationMs: 0, ...(traceEnabled ? { rawContent: agentState.conversationHistory } : {}) },
           playback: { status: 'COLLECTED', durationMs: 0, value: agentState.playbackState },
           conversationState: { status: 'COLLECTED', durationMs: 0, ...(traceEnabled ? { rawContent: agentState.conversationState } : {}) },
-          memory: { status: relevantMemory.source.endsWith('_UNAVAILABLE') ? 'PROVIDER_UNAVAILABLE' : relevantMemory.matches.length ? 'COLLECTED' : 'NO_RESULT', source: relevantMemory.source, durationMs: sourceTimings.memoryMs, matchCount: relevantMemory.matches.length, tasteProfileCount: relevantMemory.tasteProfile?.length ?? 0, associationCount: relevantMemory.associations?.length ?? 0, ...(traceEnabled ? { rawContent: relevantMemory } : {}) },
+          memory: { status: relevantMemory.source.endsWith('_UNAVAILABLE') ? 'PROVIDER_UNAVAILABLE'
+            : relevantMemory.matches.length || relevantMemory.tasteProfile?.length || relevantMemory.associations?.length ? 'COLLECTED' : 'NO_RESULT',
+            source: relevantMemory.source, durationMs: sourceTimings.memoryMs, matchCount: relevantMemory.matches.length,
+            tasteProfileCount: relevantMemory.tasteProfile?.length ?? 0, associationCount: relevantMemory.associations?.length ?? 0,
+            ...(traceEnabled ? { rawContent: relevantMemory } : {}) },
           musicKnowledge: { status: options.musicKnowledgeLookup?.availability?.available === false ? 'PROVIDER_UNAVAILABLE' : (agentState.conversationState.musicKnowledge?.length ?? 0) ? 'CACHED_CONTEXT_COLLECTED' : 'NOT_RETRIEVED', durationMs: 0, cachedCount: agentState.conversationState.musicKnowledge?.length ?? 0, providerAvailability: options.musicKnowledgeLookup?.availability ?? null },
         },
         collectionMs: contextPreparationMs,
@@ -289,7 +295,6 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       let selectedAttempt = initialAttempt
       let firstResponse = decisionResponse(initialAttempt.response)
       let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
-      const checkDirectDecision = (response, contract) => contract
       const attempts = [attemptLogData(initialAttempt, contract)]
 
       // 只有完全没有 Action 候选时才允许重试。Schema 非法的 Tool Call 虽未执行，
@@ -309,7 +314,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         const retryRequest = { ...initialRequest, messages: retryMessages }
         const retryAttempt = await attemptDecision(retryRequest, 'decision_retry')
         const retryResponse = decisionResponse(retryAttempt.response)
-        const retryContract = checkDirectDecision(retryResponse, validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode))
+        const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
         attempts.push(attemptLogData(retryAttempt, retryContract))
         capabilityStage(logRun, 'agent_decision_retry_completed', {
           valid: retryContract.valid, decisionType: retryResponse.decisionType,
@@ -346,35 +351,10 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
       const postprocessingStartedAt = Date.now()
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
-      let playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
-      let knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
+      const playbackIssue = firstResponse.toolCalls.length ? null : playbackFactIssue(firstResponse.content, state.agentState)
+      const knowledgeIssue = firstResponse.toolCalls.length ? null : musicFactIssue(firstResponse.content, state.agentState)
       if (!firstResponse.toolCalls.length) capabilityObservation(logRun, 'DEBUG', 'agent_music_fact_validation', { phase: 'direct_response', evidence: musicTitleEvidence(firstResponse.content, state.agentState), issue: knowledgeIssue, checkedFallback: firstResponse.decisionType === 'SAFE_FALLBACK' })
-      // 动作修复环节：模型声称/假装播放却没有发出 Action 时，不截断了事，
-      // 要求它把动作补发出来。触发条件是结构性的：无 Tool Call + 事实门判定
-      // 未核实实体或假播放 + 歌名来自用户原话（有播放意图证据）。
-      // MORI_ACTION_REPAIR=off 关闭。
-      const userMentionedTitles = knowledgeIssue?.evidence?.filter((item) => item.userMention).map((item) => item.title) ?? []
-      const playTool = state.toolDefinitions.find((tool) => (tool.name ?? tool.function?.name) === 'play_music')
-      if (!firstResponse.toolCalls.length && !correction && playTool && process.env.MORI_ACTION_REPAIR !== 'off'
-        && (playbackIssue || knowledgeIssue?.titles?.length)) {
-        capabilityStage(logRun, 'agent_action_repair_started', { titles: userMentionedTitles, playbackIssue: Boolean(playbackIssue) })
-        const actionAttempt = await attemptDecision({
-          messages: [...state.messages,
-            { role: 'assistant', content: firstResponse.content },
-            { role: 'user', content: `你刚才只用文字回应，没有真正播放。用户已经明确想听${userMentionedTitles.length ? `《${userMentionedTitles.join('》《')}》` : '音乐'}。现在必须调用 play_music 工具真正播放，不要只输出文字。` }],
-          tools: [playTool], toolChoice: 'auto', maxTokens: 300, signal,
-        }, 'action_repair')
-        const actionResponse = decisionResponse(actionAttempt.response)
-        const actionContract = validateDecisionContract(actionResponse, actionAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
-        const repairedCall = actionResponse.toolCalls.find((call) => call.name === 'play_music')
-        capabilityStage(logRun, 'agent_action_repair_completed', { repaired: Boolean(repairedCall && actionContract.valid) })
-        if (repairedCall && actionContract.valid) {
-          const adapted = adaptPlayMusic(repairedCall.arguments, state.agentState)
-          firstResponse = { ...actionResponse, toolCalls: [{ ...repairedCall, ...adapted }] }
-          playbackIssue = null
-          knowledgeIssue = null
-        }
-      }
+      // 事实检查只能修正文案。模型提到歌名或错误声称已播放，都不能代替用户授权。
       const recovered = !playbackIssue && !correction && knowledgeIssue ? await recoverMusicGrounding({ issue: knowledgeIssue, state: state.agentState, lookup: options.musicKnowledgeLookup, onLookup: () => { logRun.musicKnowledgeLookupCount += 1 } }) : null
       if (recovered) capabilityStage(logRun, 'agent_music_grounding_recovered', { response: recovered })
       // 重写可能无法交付可用文本，保留同一份确定性结果作为最终兜底。
@@ -385,8 +365,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       // 只在最差情况付延迟；重写仍不干净则落回分级兜底。MORI_FACT_REPAIR=off 关闭。
       let repaired = null
       if (!playbackIssue && !correction && knowledgeIssue && !recovered && process.env.MORI_FACT_REPAIR !== 'off') {
-        const salvage = factFallback
-        const salvageIsFallback = salvage.startsWith('这首我还没确认') || salvage.startsWith('这个消息我还不清楚') || salvage.startsWith('这首歌我还不太确定')
+        const salvageIsFallback = factFallback.startsWith('这首我还没确认') || factFallback.startsWith('这个消息我还不清楚') || factFallback.startsWith('这首歌我还不太确定')
         if (salvageIsFallback) {
           capabilityStage(logRun, 'agent_fact_repair_started', { issue: knowledgeIssue.type })
           const repairAttempt = await attemptDecision({
@@ -675,7 +654,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         ?? (actionRejection ? rejectedMusicActionResponse(actionRejection.code) : null)
         ?? (correction && !correctionWasVerified ? safeMusicCorrectionResponse(previousAssistant) : null)
       const immediateIssue = correction || evidenceScopedResponse ? null : musicFactIssue(immediateCandidate ?? '', { ...state.agentState, toolResult })
-      const immediateResponse = immediateCandidate == null ? null : safePublicReply(immediateIssue ? safeMusicFactResponse(immediateCandidate, immediateIssue, { ...state.agentState, toolResult }, options.musicKnowledgeLookup?.availability) : immediateCandidate)
+      const immediateResponse = immediateCandidate == null ? null : safePublicReply(immediateIssue ? safeMusicFactResponse(immediateCandidate, immediateIssue, { ...state.agentState, toolResult }) : immediateCandidate)
       capabilityObservation(logRun, 'DEBUG', 'agent_response_postprocessing', {
         phase: 'tool_immediate_response', changed: immediateResponse !== immediateCandidate,
         processors: [
@@ -784,7 +763,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const recoveredRead = !correction && !playbackIssue && knowledgeIssue && logRun.musicKnowledgeLookupCount < 2 ? await recoverMusicGrounding({ issue: knowledgeIssue, state: state.agentState, lookup: options.musicKnowledgeLookup, onLookup: () => { logRun.musicKnowledgeLookupCount += 1 } }) : null
       const modelFinalResponse = correction ? safeMusicCorrectionResponse(previousAssistant)
         : playbackIssue ? safePlaybackFallback(playbackIssue)
-          : knowledgeIssue ? (recoveredRead ?? safeMusicFactResponse(candidate, knowledgeIssue, { ...state.agentState, toolResult: state.toolResult }, options.musicKnowledgeLookup?.availability))
+          : knowledgeIssue ? (recoveredRead ?? safeMusicFactResponse(candidate, knowledgeIssue, { ...state.agentState, toolResult: state.toolResult }))
             : candidate
       const finalResponse = safePublicReply(safeToolResponse(state.toolResult?.observations?.at(-1)?.observation?.result, modelFinalResponse))
       const postprocessingMs = Date.now() - postprocessingStartedAt

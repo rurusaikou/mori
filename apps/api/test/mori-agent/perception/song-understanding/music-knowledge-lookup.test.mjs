@@ -148,3 +148,33 @@ test('identity-only match does not establish requested facts and emits provider 
   assert.equal(result.requestedFact.supported, false)
   assert.equal(logs.some(x => x[1] === 'provider_result' && x[2].matchedCount === 1), true)
 })
+
+test('background prefetch requires opt-in, cache rights and identity; context reads never fetch', async () => {
+  let calls = 0
+  const track = { title: '人间', artist: '徐佳莹' }
+  const providers = {
+    wikidata: { usage: { llmInputAllowed: true, cacheAllowed: true }, async lookup() {
+      calls++
+      return { provider: 'wikidata', outcome: 'found', candidates: [
+        { id: 'Q2', name: track.title, performers: [track.artist], wikipediaUrls: ['https://example.test/wiki'] },
+      ] }
+    } },
+    wikipedia: { usage: { llmInputAllowed: true, cacheAllowed: true }, async lookup() {
+      calls++
+      return { provider: 'wikipedia', outcome: 'found', candidates: [
+        { id: 'wiki', name: track.title, sourceUrl: 'https://example.test/wiki', content: '已匹配的背景' },
+      ] }
+    } },
+  }
+  await createMusicKnowledgeLookup({ providers }).prefetchBackground(track)
+  providers.wikipedia.usage.cacheAllowed = false
+  await createMusicKnowledgeLookup({ providers, prefetch: true }).prefetchBackground(track)
+  providers.wikipedia.usage.cacheAllowed = true
+  const lookup = createMusicKnowledgeLookup({ providers, prefetch: true })
+  assert.equal(lookup.cachedBackground(track), null)
+  assert.equal(calls, 0)
+  await Promise.all([lookup.prefetchBackground(track), lookup.prefetchBackground(track)])
+  assert.equal(lookup.cachedBackground(track).content[0].text, '已匹配的背景')
+  assert.equal(lookup.cachedBackground({ ...track, artist: '其他歌手' }), null)
+  assert.equal(calls, 2)
+})

@@ -112,6 +112,9 @@ function describe(entry) {
     'user_event/chat_submitted': () => `用户提交对话：“${safe(entry.text)}”。`,
     'memory/moment_saved': () => `音乐瞬间已保存${entry.track?.title ? `，歌曲《${safe(entry.track.title)}》` : ''}${entry.mood ? `，心情“${moodName(entry.mood)}”` : ''}。`,
     'memory/repository_ready': () => `Memory Repository 已连接 PostgreSQL + pgvector（向量维度 ${entry.dimensions}，Embedding 模型 ${safe(entry.embeddingModel)}）。`,
+    'memory/chain_status': () => `repositoryAvailable=${entry.repositoryAvailable}，postTurnExtraction=${entry.postTurnExtraction}，threadBackend=${safe(entry.threadBackend)}，embeddingConfigured=${entry.embeddingConfigured}。`,
+    'memory/post_turn_processing_completed': () => `抽取完成，事实 ${entry.factCount} 条，Moment ${entry.momentCount} 条，${entry.factCount ? '本轮刷新画像维度 ' + entry.tasteDimensionCount : '本轮未刷新画像'}。`,
+    'memory/consolidation_completed': () => `巩固完成 ${entry.completed}/${entry.days} 天，事实 ${entry.factCount} 条，Moment ${entry.momentCount} 条，过期 ${entry.expired} 条，向量回填 ${entry.backfill?.filled} 条。`,
     'memory/conversation_stored': () => `已归档 ${entry.localDate} 的${entry.role === 'user' ? '用户消息' : 'Mori 回复'}（状态：${safe(entry.status)}）。`,
     'memory/listening_event_stored': () => `已记录听歌事件 ${safe(entry.type)}，歌曲 ${safe(entry.trackUri)}。`,
     'memory/moment_persisted': () => `音乐瞬间已写入长期 Memory（心情：${moodName(entry.mood)}${entry.trackUri ? `，歌曲：${safe(entry.trackUri)}` : ''}）。`,
@@ -150,10 +153,6 @@ function describe(entry) {
   if (descriptions[key]) return descriptions[key]()
   if (entry.category === 'conversation' && (entry.event?.startsWith('music_') || entry.event?.startsWith('agent_music_') || entry.event === 'agent_track_played')) {
     return `【Music Tool｜${safe(entry.tool)}】${musicToolStepName(entry.event)}；Action ${safe(entry.actionId)}；${compactBusinessData(entry)}。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
-  }
-  if (entry.category === 'track_material') {
-    const { timestamp, level, source, category, event, ...rest } = entry
-    return `歌曲素材 ${safe(event)}：${JSON.stringify(rest)}`
   }
   return `记录事件“${safe(entry.event)}”。${entry.error ? ` 错误：${safe(entry.error)}。` : ''}`
 }

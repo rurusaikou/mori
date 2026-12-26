@@ -1,8 +1,3 @@
-export function sameCandidateName(left, right) {
-  const rightNames = [right.name, ...(right.aliases ?? [])].map(normalizeText)
-  return [left.name, ...(left.aliases ?? [])].map(normalizeText).some((name) => rightNames.includes(name))
-}
-
 export function candidateMatches(candidate, query) {
   const names = [candidate.name, ...(candidate.aliases ?? [])].map(normalizeText)
   if (!names.includes(normalizeText(query.entity.name))) return false

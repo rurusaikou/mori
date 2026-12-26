@@ -33,7 +33,9 @@ export function buildMoriContext({ persona, state, relevantMemory, summary, budg
   const selectedCount = history.length
   if (summary) {
     const remaining = budget.historyChars - history.reduce((sum, item) => sum + item.content.length, 0)
-    if (remaining > 40) history.unshift({ role: 'user', content: clipContextText('【早前发言摘录，仅供回顾】' + summary, remaining) })
+    const bytes = (budget.historyBytes ?? DEFAULT_CONTEXT_BUDGET.historyBytes) - history.reduce((sum, item) => sum + Buffer.byteLength(item.content), 0)
+    const allowance = Math.min(remaining, Math.floor(bytes / 3))
+    if (allowance > 40) history.unshift({ role: 'user', content: clipContextText('【早前发言摘录，仅供回顾】' + summary, allowance) })
   }
   const latestUserMessage = clipContextText(state.userMessage, budget.latestMessageChars)
   const messages = [{ role: 'system', content: system }, ...history, { role: 'user', content: latestUserMessage }]
@@ -100,8 +102,8 @@ function buildRuntimeContext(state, knowledgeAvailability, timePlacement) {
   for (const item of (state.conversationState?.musicKnowledge ?? []).filter((value) => !value.expiresAt || Date.parse(value.expiresAt) > now).slice(-4)) {
     const entity = [item.entity?.artist, item.entity?.name].filter(Boolean).join(' / ')
     const facts = (item.facts ?? []).map((fact) => `${fact.predicate}=${fact.value}（${fact.source}）`).join('；')
-    const content = (item.content ?? []).map((entry) => `${clip(entry.text, item.aspect === 'lyrics' ? 2400 : 600)}（${entry.source}）`).join('；')
-    lines.push(`已验证音乐知识：${clip(entity, 160)}；范围=${item.aspect}；${clip([facts, content].filter(Boolean).join('；'), item.aspect === 'lyrics' ? 2600 : 800)}；查询时间=${item.retrievedAt}`)
+    const content = (item.content ?? []).map((entry) => `${clip(entry.text, 600)}（${entry.source}）`).join('；')
+    lines.push(`已验证音乐知识：${clip(entity, 160)}；范围=${item.aspect}；${clip([facts, content].filter(Boolean).join('；'), 800)}；查询时间=${item.retrievedAt}`)
   }
   return lines.join('\n')
 }
@@ -113,19 +115,19 @@ function buildMemoryContext(memory) {
   const associations = (memory?.associations ?? []).slice(0, 4)
   if (!matches.length && !profile.length && !associations.length) return '【相关记忆】本轮没有召回到相关记忆。'
   const lines = ['【相关记忆，仅作有来源的背景】']
+  // 画像优先占用预算。置信度和证据主键留在 Repository 和诊断数据中。
+  for (const item of profile) lines.push(`- 用户已确认偏好摘要（${item.stance === 'mixed' ? '有不同反馈，不作定论' : item.stance === 'dislikes' ? '不喜欢' : '喜欢'}）：${clip(item.summary ?? '', 220)}`)
   for (const item of matches) {
     const confirmed = item.status === 'confirmed' || item.status === 'CONFIRMED'
     const provenance = [
       `类型=${item.kind ?? 'unknown'}`, `状态=${confirmed ? 'confirmed' : 'local'}`,
       `来源=${item.source ?? 'unknown'}`, `匹配=${item.matchReason ?? 'unknown'}`,
-      Number.isFinite(item.confidence) ? `置信度=${item.confidence}` : null,
     ].filter(Boolean).join('；')
     const track = item.track ? `；关联歌曲=${item.track.title} — ${item.track.artist}` : ''
-    const evidence = formatEvidence(item.evidence)
+    const evidence = item.kind === 'moment' ? formatEvidence(item.evidence) : ''
     lines.push(`- [${provenance}] ${clip(item.content, 280)}${item.context ? `（${clip(item.context, 100)}）` : ''}${track}${evidence ? `；证据=${evidence}` : ''}`)
   }
-  for (const item of profile) lines.push(`- [音乐偏好派生；证据 ID=${(item.evidenceIds ?? []).join(',') || 'none'}] ${item.dimension} ${item.stance}${item.attribute ? ` ${item.attribute}` : ''}（置信度 ${item.confidence ?? '未知'}）：${clip(item.summary ?? '', 220)}`)
-  for (const item of associations) lines.push(`- [关联索引，不单独作为事实] ${item.relation ?? '相关'} ${item.source?.label ?? item.source?.key ?? ''} → ${item.target?.label ?? item.target?.key ?? ''}（权重 ${item.weight ?? '未知'}）`)
+  for (const item of associations) lines.push(`- [关联索引，不单独作为事实] ${item.relation ?? '相关'} ${item.source?.label ?? ''} → ${item.target?.label ?? ''}`)
   return lines.join('\n')
 }
 

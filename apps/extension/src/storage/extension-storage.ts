@@ -78,8 +78,7 @@ export const extensionStorage = {
   async getLibraryCache(): Promise<SpotifyLibraryCache> {
     const result = await chrome.storage.local.get(STORAGE_KEYS.libraryCache)
     const cache = result[STORAGE_KEYS.libraryCache] as SpotifyLibraryCache | undefined
-    // Cache v5 includes album names for structured catalog matching. Invalidate only the
-    // disposable session cache; conversations and preferences remain intact.
+    // v5 含专辑名。只丢弃旧版目录缓存，不能连带清除 local 中的对话与偏好。
     return cache?.version === 5 ? cache : { version: 5, tracks: {} }
   },
   setLibraryCache: (value: SpotifyLibraryCache) => chrome.storage.local.set({ [STORAGE_KEYS.libraryCache]: value }),

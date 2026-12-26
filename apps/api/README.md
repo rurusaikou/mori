@@ -125,7 +125,7 @@ MORI_WIKIMEDIA_LLM_INPUT_ALLOWED=true
 MORI_WIKIMEDIA_CACHE_ALLOWED=true
 ```
 
-Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM；Unified 的当前歌曲分析也直接读取已有证据，由对话模型完成收尾表达。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。当前实现未把 Spotify Content 放入音乐知识链，也未接入歌词源。
+Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时、请求去重和结果整理，进程内 Cache 负责短期复用。Lookup 不调用额外 LLM；Unified 的当前歌曲分析也直接读取已有证据，由对话模型完成收尾表达。没有权限或来源不可用时返回 `unavailable`；已检查来源没有匹配时返回 `not_found`，不得据此断言作品不存在。正式对话不直接下载歌词。可选的 `MORI_TRACK_BACKGROUND_PREFETCH=true` 会把确认播放后的歌曲名与歌手用于背景查询，要求以上四项均已开启，并事先确认数据用途许可。普通聊天只读缓存。
 
 固定多轮回归样例可用 Mock 随 `pnpm test:api` 离线运行；要用当前配置的真实模型逐条评估，可运行：
 
@@ -142,7 +142,7 @@ MORI_MEMORY_DATABASE_URL=postgresql://mori:password@127.0.0.1:5432/mori
 MORI_MEMORY_USER_ID=local-development-user
 ```
 
-`MORI_MEMORY_USER_ID` 只是 V0.1 本地开发身份，不能用于生产多用户隔离。Embedding 和 Schema 说明见 [`03_MODULE_ARCHITECTURE.md`](../../docs/03_MODULE_ARCHITECTURE.md)。
+`MORI_MEMORY_USER_ID` 只是 V0.1 本地开发身份，不能用于生产多用户隔离。未显式指定用户时，有库环境默认使用 `mori-local-user`。`MORI_EMBEDDING_ENDPOINT` 与 `MORI_EMBEDDING_MODEL` 必须同时配置才能启用向量查询。`MORI_MEMORY_CANDIDATE_TTL_DAYS` 为可选正整数，默认不清理候选。
 
 ## 结构
 

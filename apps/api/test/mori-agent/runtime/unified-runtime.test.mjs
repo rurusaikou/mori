@@ -1100,3 +1100,19 @@ test('compact native call with an invalid enum never creates an action', async (
   assert.equal(result.action, undefined)
   assert.equal(result.meta.modelCalls, 1)
 })
+
+test('unverified music claims and false playback reports cannot authorize a play_music retry', async () => {
+  for (const content of ['她演唱了《未经核实的作品》。', '已经帮你暂停了。']) {
+    const requests = []
+    const runtime = createMoriAgent(async request => {
+      requests.push(request)
+      return { content, toolCalls: [], model: 'test', tokenUsage: null }
+    }, { runtime: 'langgraph', musicToolSchemaMode: 'flat', musicSearchMode: 'library', persona: 'Mori', logSource: 'test' })
+    const result = await runtime.execute({ ...base, userMessage: '今天心情不错' })
+    assert.ok(result.success, result.error)
+    assert.ok(requests[0].tools.some(t => t.name === 'play_music'))
+    assert.ok(requests.slice(1).every(request => !request.tools?.length))
+    assert.ok(!result.action)
+    assert.notEqual(result.finalResponse, content)
+  }
+})

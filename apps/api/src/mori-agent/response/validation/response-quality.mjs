@@ -1,22 +1,4 @@
-/**
- * 表达质量门：检查回复是否重复，或是否为随机推荐编造了不存在的因果关系。
- * 这里只判断“表达能否发出”，不参与场景识别、意图判断或 Tool 选择。
- */
-export function responseQualityIssue(decision, state) {
-  if (decision.action !== 'respond') return null
-  const playbackIssue = playbackFactIssue(decision.response, state)
-  if (playbackIssue) return playbackIssue
-  if (isUnsupportedRandomRecommendationExplanation(state, decision.response)) {
-    return '回复为随机推荐编造了输入和 Tool Result 中不存在的因果关系'
-  }
-  const recentAssistant = state.conversationHistory
-    .filter((item) => item.role === 'assistant')
-    .slice(-3)
-    .map((item) => item.content)
-  const repetitive = recentAssistant.some((previous) => isRepeatedMeaning(previous, decision.response))
-  return repetitive ? '回复与最近三条 assistant 消息表达了高度相似的核心意思，没有推进对话' : null
-}
-
+// 校验模型的公开文案。动作是否已执行只能由客户端回写证明，不能从这段文本反推。
 export function playbackFactIssue(response, state) {
   const value = String(response ?? '')
   const status = state.playbackState?.status
@@ -62,9 +44,7 @@ export function isMusicFactCorrection(message) {
   return /(?:没有|不是|并非).{0,8}(?:这首歌|这张专辑|她的歌|他的歌)|(?:你|刚才).{0,8}(?:说错|搞错|记错|编错)|(?:歌名|歌手|专辑).{0,6}(?:错了|不对)/u.test(String(message ?? ''))
 }
 
-// 分级兜底：先句级挽救——只删含未核实作品/发行断言的句子，保留其余正常内容，
-// 挽救后复检通过才发出；无可保留内容时才用类型化兜底文案。
-// 不再整段陪葬，也不再无条件道歉“说错歌名”（用户没听见错误时那句只会掐断对话）。
+// 仅保留首个问题句之前且通过复检的前缀，避免后半句继续指代已撤回的作品。
 export function safeMusicFactResponse(response, issue, state) {
   const salvaged = salvageSentences(response, issue, state)
   if (salvaged) return salvaged
@@ -93,12 +73,6 @@ export function safePlaybackFallback(issue) {
   if (issue.includes('暂停')) return '音乐还在继续。你想安静一下的话，告诉我一声，我可以替你暂停。'
   if (issue.includes('启动了新音乐')) return '我还没有开始新的播放。你想听什么，可以直接告诉我。'
   return '音乐还没有切换。你想换一首的话，告诉我你现在想听什么。'
-}
-
-export function safeResponseFallback(issue) {
-  if (issue.includes('高度相似')) return '我刚才重复回应了。你刚提到的内容，我先不替你下结论，继续听你说。'
-  if (issue.includes('推荐理由')) return '这首歌的推荐理由我没有足够依据，刚才不该说得那么确定。'
-  return '我刚才的回复没有贴合你刚说的内容。你愿意告诉我最想聊哪一部分吗？'
 }
 
 function claimsPlaybackPaused(value) {
@@ -237,54 +211,6 @@ function extractWorkTitles(value) {
 
 function normalizeTitle(value) {
   return String(value ?? '').normalize('NFKC').toLocaleLowerCase('zh-CN').replaceAll(/[\s·・\-—_《》〈〉「」『』]/gu, '')
-}
-
-function isUnsupportedRandomRecommendationExplanation(state, response) {
-  const recent = state.conversationHistory.slice(-6)
-  const askedWhyThisTrack = /为什么(?:是|选|推荐|给我).{0,12}/u.test(state.userMessage)
-  const hadOpenRequest = recent.some((item) => item.role === 'user' && /(随便|随机|任意).{0,8}(推|推荐|来|放|听)/u.test(item.content))
-  const recommendationWasShown = recent.some((item) => item.role === 'assistant' && /(给你选了|推荐|找到).{0,8}《/u.test(item.content))
-  const inventedConnection = /(因为|主题|歌词|共鸣|心情|状态|适合你|符合你)/u.test(response)
-  return askedWhyThisTrack && hadOpenRequest && recommendationWasShown && inventedConnection
-}
-
-function isRepeatedMeaning(previous, next) {
-  const normalize = (value) => value.replaceAll(/[\s，。！？、,.!?…]/g, '')
-  const left = normalize(previous)
-  const right = normalize(next)
-  if (!left || !right) return false
-  if (left.includes(right) || right.includes(left)) return true
-  const bothApology = /(抱歉|对不起|不好意思)/u.test(previous) && /(抱歉|对不起|不好意思)/u.test(next)
-  if (bothApology && (/(啰嗦|人机|机械)/u.test(previous) || /(啰嗦|人机|机械)/u.test(next))) return true
-  return ngramSimilarity(left, right) >= 0.58 || longestCommonRatio(left, right) >= 0.3
-}
-
-function longestCommonRatio(left, right) {
-  const a = [...left]
-  const b = [...right]
-  const previous = Array(b.length + 1).fill(0)
-  let longest = 0
-  for (const leftChar of a) {
-    const current = Array(b.length + 1).fill(0)
-    for (let index = 1; index <= b.length; index += 1) {
-      if (leftChar === b[index - 1]) current[index] = previous[index - 1] + 1
-      longest = Math.max(longest, current[index])
-    }
-    for (let index = 0; index < current.length; index += 1) previous[index] = current[index]
-  }
-  return longest >= 6 ? longest / Math.min(a.length, b.length) : 0
-}
-
-function ngramSimilarity(left, right) {
-  const grams = (value) => {
-    const characters = [...value]
-    return new Set(characters.slice(0, -1).map((char, index) => `${char}${characters[index + 1]}`))
-  }
-  const a = grams(left)
-  const b = grams(right)
-  if (!a.size || !b.size) return 0
-  const overlap = [...a].filter((gram) => b.has(gram)).length
-  return overlap / new Set([...a, ...b]).size
 }
 
 function salvageSentences(response, issue, state) {

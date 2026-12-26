@@ -39,18 +39,18 @@ export function createPostTurnMemoryProcessor({ extractor, repository, userId, l
         }
         const facts = []
         for (const fact of extracted.data.facts) {
-          // 冲突消解：同维度同属性的相反偏好，旧事实 supersede 而非并存，
-          // 避免召回时新旧矛盾一起进 Context（与 Muse 记忆的 correction 语义一致）。
-          const opposite = existingFacts.find((item) => item.status === 'confirmed' && (item.track?.uri ?? null) === (track?.uri ?? null)
+          // 歌手偏好不应受发言时碰巧播放的歌曲限制。候选只记录关联，确认后才替换旧事实。
+          const factTrack = fact.dimension === 'track' ? track : null
+          const opposite = existingFacts.find((item) => item.status === 'confirmed' && (!factTrack || item.track?.uri === factTrack.uri)
             && fact.attribute && item.tags?.includes(`dimension:${fact.dimension}`) && item.tags?.includes(`attribute:${fact.attribute}`)
             && item.content !== fact.content
             && ((fact.category === 'preference' && item.tags?.includes('dislike'))
               || (fact.category === 'dislike' && item.tags?.includes('preference'))))
           facts.push(await repository.upsertMusicFact({
-          userId, ...fact, supersedesId: fact.supersedesId ?? opposite?.id ?? null, sourceMessageId: userMessage.id, track,
-          confirmed: false, // 抽取事实一律 candidate，确认只在设置页发生，不按模型自报置信度自动确认
-          createdAt: userMessage.createdAt,
-        })) }
+            userId, ...fact, supersedesId: fact.supersedesId ?? opposite?.id ?? null, sourceMessageId: userMessage.id,
+            track: factTrack, confirmed: false, createdAt: userMessage.createdAt,
+          }))
+        }
         const moments = []
         for (const moment of extracted.data.moments) moments.push(await repository.createMusicMoment({
           // 每条用户消息最多一个自动 Moment，巩固和重试共用同一主键。
