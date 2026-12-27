@@ -319,6 +319,8 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           initialPromptChars: promptChars(state.messages), retryPromptChars: promptChars(retryMessages),
         })
         const retryRequest = { ...initialRequest, messages: retryMessages }
+        // 重试会生成一份独立回复，先撤回前一次已转发的片段，避免两份回答拼接。
+        if (initialAttempt.forwardedChunks?.length) onStreamEvent?.({ type: 'reset' })
         const retryAttempt = await attemptDecision(retryRequest, 'decision_retry')
         const retryResponse = decisionResponse(retryAttempt.response)
         const retryContract = validateDecisionContract(retryResponse, retryAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
@@ -355,6 +357,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           attempts.push(attemptLogData(retry, checked))
           const call = response.toolCalls[0]
           if (checked.valid && (!call || (call.name === 'play_music' && call.arguments?.title === target.title))) {
+            if (initialAttempt.forwardedChunks.length) onStreamEvent?.({ type: 'reset' })
             selectedAttempt = retry
             firstResponse = response
           }

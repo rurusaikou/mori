@@ -8,9 +8,8 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
   let firstDeltaAt = null
   const chunks = []
   const forwardedChunks = []
-  // 真流式：回复文本经句级事实门逐句转发（见 forwardSafeSentences）。
-  const holdForMusicFactCheck = false
-  const streamHoldReason = null
+  // 复核结果可能被丢弃。保留流式传输和计时，但在 Runtime 选定最终文案前不展示草稿。
+  const reviewing = phase === 'action_repair' || phase === 'fact_repair'
   const requestPromptChars = promptChars(request.messages)
   const toolSchemaChars = JSON.stringify(request.tools).length
   capabilityStage(logRun, 'agent_unified_model_started', {
@@ -53,6 +52,7 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
           capabilityStage(logRun, 'agent_unified_first_delta', { phase, ttftMs: firstDeltaAt - startedAt })
         }
         chunks.push(event.delta)
+        if (reviewing) return
         if (validateText) forwardSafeSentences(event.delta)
         else {
           // 只读工具收尾沿用增量转发，完整文案仍由 Runtime 做最终校验。
@@ -80,15 +80,18 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
   }
   const modelLatencyMs = Date.now() - startedAt
   logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + modelLatencyMs
+  const streamHoldReason = reviewing && chunks.length ? 'REPAIR_PENDING'
+    : gateBlocked ? 'VALIDATION' : pendingText ? 'SENTENCE_PENDING' : null
+  const streamHeld = Boolean(streamHoldReason)
   capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
     phase, modelCall: logRun.modelCalls,
     raw: { providerProtocol: response.providerProtocol ?? null, providerToolArguments: response.rawToolArguments ?? null, content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
-    stream: { chunkCount: chunks.length, receivedChars: chunks.join('').length, forwardedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0), held: holdForMusicFactCheck, holdReason: streamHoldReason },
+    stream: { chunkCount: chunks.length, receivedChars: chunks.join('').length, forwardedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0), held: streamHeld, holdReason: streamHoldReason },
   })
   return {
     phase, response, streaming, chunks, forwardedChunks,
     userVisibleStreamedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0),
-    streamHeld: holdForMusicFactCheck,
+    streamHeld,
     streamHoldReason,
     requestPromptChars, toolSchemaChars,
     modelLatencyMs,

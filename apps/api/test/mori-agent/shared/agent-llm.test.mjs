@@ -254,3 +254,19 @@ test('explicit Ollama endpoint keeps native object arguments on tool continuatio
   })
   assert.equal((await llm.stream({ messages, toolChoice: 'none' })).content, '好')
 })
+
+test('SSE EOF cannot promote unfinished tool fragments to a completed decision', async () => {
+  const call = { id: 'c1', type: 'function', function: { name: 'play_music', arguments: '{}' } }
+  const added = { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', call_id: 'c1', ...call.function } }
+  for (const [style, frames] of [
+    ['chat_completions', [{ choices: [{ delta: { tool_calls: [call] } }] }]],
+    ['responses', [added]],
+    ['responses', [added, { type: 'response.incomplete', response: { status: 'incomplete', output: [] } }]],
+  ]) {
+    const llm = createAgentLlm({
+      env: { MORI_LLM_ENDPOINT: 'http://model.test', MORI_LLM_MODEL: 'test', MORI_LLM_API_STYLE: style },
+      fetchImpl: async () => sseResponse(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')),
+    })
+    await assert.rejects(llm.stream({ messages: [] }), { code: 'MODEL_INCOMPLETE', retryable: false })
+  }
+})

@@ -1202,3 +1202,54 @@ test('cancellation and read-only continuation failures do not replay decisions',
   assert.equal(result.statusCode, 502)
   assert.ok(!result.action)
 })
+
+test('a replacement decision clears provisional text and only appends its verified suffix', async () => {
+  const agent = async () => { throw new Error('expected streaming') }
+  let calls = 0
+  agent.stream = async (_, emit) => {
+    const first = ++calls === 1
+    const content = first ? '旧内容。' : '你好。很高兴见到你'
+    emit({ type: 'text_delta', delta: content })
+    return { content, model: 'test', toolCalls: [], completion: { status: first ? 'incomplete' : 'completed' } }
+  }
+  const events = []
+  const result = await createMoriAgent(agent, { persona: 'Mori', logSource: 'test' })
+    .execute(base, { onStreamEvent: e => events.push(e) })
+  assert.equal(result.finalResponse, '你好。很高兴见到你')
+  assert.deepEqual(events, [
+    { type: 'delta', text: '旧内容。' }, { type: 'reset' },
+    { type: 'delta', text: '你好。' }, { type: 'delta', text: '很高兴见到你' },
+  ])
+})
+
+test('Ollama tool calls split across frames cannot bypass the one-tool contract', async () => {
+  let calls = 0
+  const runtime = localAgent(async () => {
+    calls++
+    return new Response(['甲', '乙'].map((title, index) => JSON.stringify({
+      done: index === 1, message: { tool_calls: [{ function: { name: 'play_music', arguments: { title } } }] },
+    })).join('\n'))
+  })
+  const result = await runtime.execute(proposalTurn, { onStreamEvent() {} })
+  assert.equal(calls, 1)
+  assert.ok(result.success, result.error)
+  assert.equal(result.action, undefined)
+  const invalid = recentCapabilityLogs().find(entry => entry.runId === result.meta.runId && entry.stage === 'agent_unified_model_invalid')
+  assert.equal(invalid.reason, 'TOOL_CALL_COUNT')
+})
+
+test('a fact repair draft is published once after validation', async () => {
+  const agent = async () => { throw new Error('expected streaming') }
+  let calls = 0
+  agent.stream = async (_, emit) => {
+    const content = ++calls === 1 ? '她演唱了《未经核实的作品》。' : '你听到的哪一段最打动你？'
+    emit({ type: 'text_delta', delta: content })
+    return { content, model: 'test', toolCalls: [] }
+  }
+  const events = []
+  const result = await createMoriAgent(agent, { persona: 'Mori', logSource: 'test' })
+    .execute(base, { onStreamEvent: event => events.push(event) })
+  assert.equal(calls, 2)
+  assert.equal(result.finalResponse, '你听到的哪一段最打动你？')
+  assert.deepEqual(events, [{ type: 'delta', text: result.finalResponse }])
+})

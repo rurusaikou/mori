@@ -186,14 +186,16 @@ tail -f apps/api/logs/capability_$(date +%F).log
 
 仍待后端补齐：
 
-- Mori 用户身份与会话；
+- 正式用户身份与登录会话。当前 threadId 只用于隔离工作记忆。
 - Spotify OAuth 回调、Refresh Token 加密存储和短期 Token 签发；
-- AI Provider 调用与限流；
+- 已接入模型服务的生产限流与配额管理。
 - 正式认证下的对话、音乐记忆和跨设备同步；
-- 隐私授权、审计日志和数据删除。
+- 正式认证下的隐私授权与审计。现有记忆删除接口不能代替账号治理。
 
-Extension UI、Chrome Service Worker 和 Player Host 都不属于后端。新增后端实现时应按 `auth/`、`spotify/`、`companion/`、`memory/`、`users/`、`database/` 分类，并通过 `packages/contracts/` 暴露前后端契约。
+API 入口在 `src/server.mjs`，HTTP 路由、服务和 Agent 代码分别位于 `src/routes/`、`src/services/` 和 `src/mori-agent/`。
 
 ### 本地 Ollama Agent Tool Transport
 
-本地 `localhost/127.0.0.1:11434` 的自动工具决策使用 Ollama `/api/chat` 原生非流式协议，直接读取 `message.tool_calls` 对象参数。原先决策文本本来就等待公共输出校验，因此不需要 SSE 来执行工具。Structured LLM、读取工具后的收尾和远程 API 保留原协议。可设置 `MORI_AGENT_OLLAMA_NATIVE=false` 对照旧接口，或对自定义 Ollama 地址设置 `true`。该开关不改变语义决策或动作授权。TRACE 的 `agent_model_request_snapshot` 显示实际协议及请求，`agent_model_raw_output` 显示原生 tool call 数量和参数；若原生响应仍无调用，需要继续验证模型本身的工具选择能力，而不是归因于 Spotify。
+显式指定 `/api/chat` 时，首次决策和工具结果回传都走原生接口。工具参数使用对象，工具结果用 `tool_name` 关联。使用本机 11434 端口的 `/v1/chat/completions` 时，默认仅将首次自动工具决策切换到原生接口。设置 `MORI_AGENT_OLLAMA_NATIVE=false` 可关闭自动切换，不会改写显式指定的 `/api/chat`。自定义 Ollama 地址可用 `true` 启用自动切换。
+
+`/agent/stream` 向扩展发送 SSE。上游 Ollama 原生流使用 NDJSON，普通 `/agent/run` 请求使用非流式响应。TRACE 中对照 `agent_model_request_snapshot.request.body.stream`、`agent_model_raw_output` 和 `agent_unified_transport_failed`。工具调用可以没有正文首字。

@@ -110,7 +110,7 @@ async function consumeOllamaStream(body, fallbackModel, onEvent) {
   let buffer = ''
   let content = ''
   let model = fallbackModel
-  let toolCalls = []
+  const toolCalls = []
   let final = null
   const consumeLine = (line) => {
     if (!line.trim()) return
@@ -119,7 +119,9 @@ async function consumeOllamaStream(body, fallbackModel, onEvent) {
     model = chunk.model || model
     const delta = chunk.message?.content ?? ''
     if (delta) { content += delta; onEvent({ type: 'text_delta', delta }) }
-    if (chunk.message?.tool_calls?.length) toolCalls = chunk.message.tool_calls
+    // 调用可能分散在多个 NDJSON 帧。保留全部候选供单工具契约校验，
+    // 覆盖前一帧会导致本应被拒绝的多动作请求只执行最后一个。
+    if (chunk.message?.tool_calls?.length) toolCalls.push(...chunk.message.tool_calls)
     if (chunk.done) final = chunk
   }
   try {
@@ -169,9 +171,10 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
   let model = fallbackModel
   let tokenUsage = null
   let finishReason = null
+  let done = false
   const calls = new Map()
   for await (const data of readSseData(body)) {
-    if (data === '[DONE]') break
+    if (data === '[DONE]') { done = true; break }
     const chunk = JSON.parse(data)
     if (chunk.error) throw new ModelTransportError('MODEL_PROVIDER_ERROR', chunk.error.message ?? chunk.error)
     model = chunk.model || model
@@ -190,6 +193,9 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
       calls.set(update.index, current)
     }
   }
+  // 网络 EOF 也可能恰好落在一个合法 JSON 参数之后。缺少协议结束信号时，
+  // 无法确定后续是否还有工具片段，不能执行或当成空决策重试。
+  if (!done && !finishReason) throw new ModelTransportError('MODEL_INCOMPLETE', 'Chat Completions stream incomplete')
   const toolCalls = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => ({
     id: call.id || `call-${randomId()}`,
     name: call.name,
@@ -200,10 +206,9 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
 
 async function consumeResponsesStream(body, fallbackModel, onEvent) {
   let content = ''
-  let model = fallbackModel
-  let tokenUsage = null
-  let completion = { status: 'unknown', finishReason: null, incompleteDetails: null }
-  const calls = new Map()
+  // 片段只用于判断是否出现过候选。最终参数来自 completed 的完整 output，
+  // 防止将断流残片拼成可执行动作，或因终帧缺失候选而重新生成动作。
+  const candidates = new Set()
   for await (const data of readSseData(body)) {
     if (data === '[DONE]') break
     const event = JSON.parse(data)
@@ -211,47 +216,22 @@ async function consumeResponsesStream(body, fallbackModel, onEvent) {
     if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
       content += event.delta
       onEvent({ type: 'text_delta', delta: event.delta })
-    } else if (event.type === 'response.output_item.added' && event.item?.type === 'function_call') {
-      calls.set(event.output_index, {
-        id: String(event.item.call_id ?? event.item.id ?? ''), name: String(event.item.name ?? ''), argumentsText: String(event.item.arguments ?? ''),
-      })
-    } else if (event.type === 'response.function_call_arguments.delta') {
-      const current = calls.get(event.output_index) ?? { id: String(event.call_id ?? event.item_id ?? ''), name: String(event.name ?? ''), argumentsText: '' }
-      current.argumentsText += event.delta ?? ''
-      calls.set(event.output_index, current)
-    } else if (event.type === 'response.output_item.done' && event.item?.type === 'function_call') {
-      const current = calls.get(event.output_index) ?? { id: '', name: '', argumentsText: '' }
-      current.id = String(event.item.call_id ?? event.item.id ?? current.id)
-      current.name = String(event.item.name ?? current.name)
-      current.argumentsText = String(event.item.arguments ?? current.argumentsText)
-      calls.set(event.output_index, current)
-    } else if (event.type === 'response.completed' && event.response) {
-      const completed = parseResponses(event.response, model)
-      model = completed.model
-      tokenUsage = completed.tokenUsage
-      completion = completed.completion
-      if (!content && completed.content) {
-        content = completed.content
-        onEvent({ type: 'text_delta', delta: completed.content })
-      }
-      if (completed.toolCalls.length) return completed
-    } else if (event.type === 'response.incomplete' && event.response) {
-      const incomplete = parseResponses(event.response, model)
-      return {
-        ...incomplete,
-        content: incomplete.content || content,
-        tokenUsage: incomplete.tokenUsage ?? tokenUsage,
-      }
+    } else if (event.item?.type === 'function_call' || event.type === 'response.function_call_arguments.delta') {
+      candidates.add(event.output_index)
     } else if (event.type === 'response.failed') {
       throw new ModelTransportError('MODEL_PROVIDER_ERROR', event.response?.error?.message || 'Agent LLM 流请求失败')
+    } else if ((event.type === 'response.completed' || event.type === 'response.incomplete') && event.response) {
+      const incomplete = event.type === 'response.incomplete'
+      const result = parseResponses(incomplete ? { ...event.response, status: 'incomplete' } : event.response, fallbackModel)
+      if (candidates.size > result.toolCalls.length) {
+        throw new ModelTransportError('MODEL_INCOMPLETE', 'Responses final output missing tool candidate')
+      }
+      if (!incomplete && !content && result.content) onEvent({ type: 'text_delta', delta: result.content })
+      return { ...result, content: result.content || content }
     }
   }
-  const toolCalls = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => ({
-    id: call.id || `call-${randomId()}`,
-    name: call.name,
-    arguments: parseArguments(call.argumentsText || '{}'),
-  }))
-  return { content, toolCalls, model, tokenUsage, completion }
+  if (content || candidates.size) throw new ModelTransportError('MODEL_INCOMPLETE', 'Responses stream incomplete')
+  return { content, model: fallbackModel, toolCalls: [], tokenUsage: null, completion: { status: 'unknown', finishReason: null, incompleteDetails: null } }
 }
 
 async function* readSseData(body) {

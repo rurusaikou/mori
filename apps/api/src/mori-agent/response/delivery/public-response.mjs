@@ -9,7 +9,10 @@ export function safePublicReply(text) {
 
 export function emitVerifiedText(callback, chunks, text) {
   if (!callback) return
-  if (chunks.length && chunks.join('') === text) return
-  if (chunks.length) callback({ type: 'reset' })
-  if (text) callback({ type: 'delta', text })
+  // 最后一个没有句号的片段通常仍在缓冲区。只补尾巴，避免清屏重播已读内容。
+  const visible = chunks.join('')
+  const append = text.startsWith(visible)
+  if (!append) callback({ type: 'reset' })
+  const remaining = append ? text.slice(visible.length) : text
+  if (remaining) callback({ type: 'delta', text: remaining })
 }
