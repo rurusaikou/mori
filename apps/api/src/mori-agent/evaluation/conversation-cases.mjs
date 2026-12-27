@@ -139,6 +139,25 @@ export const UNIFIED_CONVERSATION_CASES = [
     ] }, expectedAction: { type: 'music_request', intent: 'SEARCH', queryIncludes: ['身骑白马'] }, responseMode: 'planned',
   }),
   defineCase({
+    id: 'respect-chat-preference-across-turns', category: 'persona_boundary', source: 'log_2026-12-27',
+    description: 'Continue discussing the project after the user explicitly asked to chat. Review the text for unsolicited suggestions.',
+    input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '金融项目 现在正在做的', conversationHistory: [
+      { role: 'user', content: '我们难道就不能好好聊会天 你每次都说给我推歌 但是我让你给我放 你做的又不好' },
+      { role: 'assistant', content: '那行，今天咱就不聊歌了。' },
+      { role: 'user', content: '我室友搬家呢 被吵醒了 好困啊呀 但是我今天要准备项目' },
+      { role: 'assistant', content: '聊聊你今天准备的项目是什么？' },
+    ] },
+    expectedDecisionType: 'CHAT', expectedAny: ['项目', '金融'], forbidden: ['放首', '推歌', '放歌', '听首', '听歌'],
+  }),
+  defineCase({
+    id: 'accept-restored-music-proposal', category: 'pending_proposal', source: 'derived_2026-12-27',
+    description: 'Short acceptance with a recorded proposal should retain the requested recommendation.',
+    input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '行啊 你试试',
+      conversationHistory: [{ role: 'user', content: '金融项目 现在正在做的' }, { role: 'assistant', content: '要不要听点轻快的？' }],
+      conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION' } } },
+    expectedAction: { type: 'music_request', intent: 'RECOMMEND', queryIncludes: ['轻快'] }, responseMode: 'planned',
+  }),
+  defineCase({
     id: 'accept-pending-proposal', category: 'pending_proposal', source: 'historical_badcase', description: 'Short acceptance executes only the immediately pending proposal.',
     input: { ...playing(), userMessage: '行', conversationHistory: [
       { role: 'user', content: '明天要上班，心情一般' }, { role: 'assistant', content: '要不要听点轻快的歌？' },

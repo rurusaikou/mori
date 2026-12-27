@@ -8,7 +8,7 @@ import { evaluationPersona, selectedEvaluationCases } from './experiment-variant
 
 const evaluationVariant = process.env.MORI_EVAL_VARIANT?.trim() || 'baseline'
 const personaMode = process.env.MORI_EVAL_PERSONA_MODE === 'compact' ? 'compact' : 'full'
-const schemaMode = process.env.MORI_EVAL_MUSIC_SCHEMA_MODE === 'compact' ? 'compact' : 'legacy'
+const schemaMode = ['compact', 'flat'].includes(process.env.MORI_EVAL_MUSIC_SCHEMA_MODE) ? process.env.MORI_EVAL_MUSIC_SCHEMA_MODE : 'legacy'
 const timePlacement = process.env.MORI_EVAL_TIME_PLACEMENT === 'tail' ? 'tail' : 'inline'
 const fullPersona = await loadMoriPersona()
 

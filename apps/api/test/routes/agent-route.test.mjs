@@ -175,3 +175,43 @@ async function call(route, url, body) {
   assert.equal(await route(request, response), true)
   return result
 }
+
+test('model failures retain their result status even when the SSE headers are already sent', async () => {
+  for (const statusCode of [502, 504]) {
+    const productAgent = { execute: async () => ({ success: false, statusCode, errorCode: 'MODEL_HTTP_ERROR', error: 'upstream failed' }) }
+    const route = createAgentRoutes({ productAgent })
+    const json = await call(route, '/agent/run', { userMessage: '你好' })
+    assert.equal(json.status, statusCode)
+    const request = Readable.from([Buffer.from(JSON.stringify({ userMessage: '你好' }))])
+    request.method = 'POST'; request.url = '/agent/stream'; request.headers = {}
+    const chunks = []
+    const response = {
+      writeHead(status) { assert.equal(status, 200); this.headersSent = true },
+      write(value) { chunks.push(value) }, end() {}, on() {},
+    }
+    await route(request, response)
+    const frame = JSON.parse(chunks.at(-1).slice(6))
+    assert.equal(frame.result.statusCode, statusCode)
+    assert.equal(frame.result.success, false)
+    assert.ok(!frame.result.actionResultToken)
+  }
+})
+
+test('a stored proposal survives a failed turn, explicit cancellation cannot resurrect it', async () => {
+  const threadId = crypto.randomUUID()
+  const proposal = { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION' }
+  const seen = []
+  const route = createAgentRoutes({
+    threads: createThreadHistory(), memoryUserId: 'u',
+    productAgent: { execute: async input => {
+      seen.push(input.conversationState?.pendingProposal)
+      if (seen.length === 2) return { success: false, statusCode: 502, error: 'model unavailable' }
+      return { success: true, finalResponse: '好', conversationContext: { conversationState: { pendingProposal: seen.length === 1 ? proposal : null } } }
+    } },
+  })
+  await call(route, '/agent/run', { threadId, userMessage: '提个建议' })
+  await call(route, '/agent/run', { threadId, userMessage: '行啊 你试试' })
+  await call(route, '/agent/run', { threadId, userMessage: '不用了', conversationState: { pendingProposal: null } })
+  await call(route, '/agent/run', { threadId, userMessage: '聊聊天' })
+  assert.deepEqual(seen, [undefined, proposal, null, undefined])
+})

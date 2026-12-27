@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createMoriAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
+import { createAgentLlm } from '../../../src/mori-agent/infrastructure/agent-llm.mjs'
 import { buildMoriContext } from '../../../src/mori-agent/agent/context/context-builder.mjs'
 import { DEFAULT_CONTEXT_BUDGET } from '../../../src/mori-agent/agent/context/context-budget.mjs'
 import { recentCapabilityLogs } from '../../../src/mori-agent/infrastructure/logger.mjs'
@@ -1115,4 +1116,89 @@ test('unverified music claims and false playback reports cannot authorize a play
     assert.ok(!result.action)
     assert.notEqual(result.finalResponse, content)
   }
+})
+
+const proposalTurn = {
+  userMessage: '行啊 你试试', currentTrack: null,
+  playbackState: { status: 'none', currentTrack: null, availability: 'ready' },
+  conversationHistory: [
+    { role: 'user', content: '今天先聊聊，不要老给我推歌' },
+    { role: 'assistant', content: '好，听你说。' },
+    { role: 'user', content: '金融项目 现在正在做的' },
+    { role: 'assistant', content: '要不要听点轻快的？' },
+  ],
+  conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION' } },
+}
+
+function localAgent(fetchImpl) {
+  const agent = createAgentLlm({ fetchImpl, env: { MORI_LLM_ENDPOINT: 'http://localhost:11434/api/chat', MORI_LLM_API_STYLE: 'ollama_native', MORI_LLM_MODEL: 'qwen3.5:4b' } })
+  return createMoriAgent(agent, { runtime: 'langgraph', musicToolSchemaMode: 'flat', persona: 'Mori', musicSearchMode: 'library', logSource: 'test' })
+}
+
+test('Ollama 500 before output reuses one retry, the unchanged proposal context and one action', async () => {
+  const requests = []
+  const runtime = localAgent(async (_, init) => {
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) return Response.json({ error: 'XML syntax error on line 15: unexpected EOF' }, { status: 500 })
+    return Response.json({ done: true, message: { tool_calls: [{ function: { name: 'play_music', arguments: { acceptProposal: true } } }] } })
+  })
+  const result = await runtime.execute(proposalTurn, { onStreamEvent() {} })
+  assert.ok(result.success, result.error)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[0], requests[1])
+  assert.ok(requests[1].messages.some(m => m.content === proposalTurn.conversationHistory[0].content))
+  assert.equal(result.action?.query, '轻快')
+  const run = recentCapabilityLogs().filter(entry => entry.runId === result.meta.runId)
+  assert.equal(run.find(entry => entry.stage === 'agent_unified_transport_failed').upstreamStatus, 500)
+  assert.equal(run.find(entry => entry.stage === 'agent_unified_model_response').streamed, true)
+  assert.equal(result.conversationContext.conversationState.pendingProposal, null)
+  assert.equal(result.meta.modelCalls, 2)
+})
+
+test('Ollama retries stop on provider rejection, timeout, partial text, tool fragments or exhausted budget', async () => {
+  for (const [create, expectedCalls, statusCode] of [
+    [() => Response.json({ error: 'bad credentials' }, {status: 401}), 1, 502],
+    [() => { throw new DOMException('timeout', 'TimeoutError') }, 1, 504],
+    [() => new Response('{"message":{"content":"先说一句。"}}\n{"error":"broken"}'), 1, 502],
+    [() => new Response('{"message":{"tool_calls":[{"function":{"name":"play_music"}}]}}\n{"error":"broken"}'), 1, 502],
+    [() => new Response('{"message":'), 1, 502],
+    [() => Response.json({ error: 'XML syntax error on line 15: unexpected EOF' }, { status: 500 }), 2, 502],
+    [() => { throw new TypeError('fetch failed') }, 2, 502],
+  ]) {
+    let calls = 0
+    const result = await localAgent(async () => { calls++; return create() }).execute(proposalTurn, { onStreamEvent() {} })
+    assert.equal(calls, expectedCalls)
+    assert.equal(result.statusCode, statusCode, result.error)
+    assert.equal(result.success, false)
+    assert.ok(!result.action)
+  }
+})
+
+test('plain assistant suggestion is not a recorded proposal', async () => {
+  const result = await localAgent(async () => Response.json({ done: true, message: { tool_calls: [{ function: { name: 'play_music', arguments: { acceptProposal: true } } }] } }))
+    .execute({ ...proposalTurn, conversationState: {} })
+  assert.ok(result.success, result.error)
+  assert.ok(!result.action)
+})
+
+test('cancellation and read-only continuation failures do not replay decisions', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const cancelled = await localAgent(async () => {
+    calls++
+    controller.abort()
+    throw new TypeError('fetch failed')
+  }).execute(proposalTurn, { signal: controller.signal })
+  assert.equal(calls, 1)
+  assert.equal(cancelled.success, false)
+  calls = 0
+  const result = await localAgent(async () => {
+    if (++calls === 1) return Response.json({ done: true, message: { tool_calls: [
+      { function: { name: 'propose_music', arguments: { query: '轻快', response: '已经播放了。' } } },
+    ] } })
+    return Response.json({ error: 'provider unavailable' }, { status: 500 })
+  }).execute(proposalTurn)
+  assert.equal(calls, 2)
+  assert.equal(result.statusCode, 502)
+  assert.ok(!result.action)
 })

@@ -218,3 +218,39 @@ test('native Ollama does not manufacture a tool call from ordinary text', async 
   assert.equal(result.content, '你好')
   assert.deepEqual(result.toolCalls, [])
 })
+
+test('stream snapshots match sent JSON across all three transports', async () => {
+  for (const apiStyle of ['responses', 'chat_completions', 'ollama_native']) {
+    let body
+    const llm = createAgentLlm({
+      env: { MORI_LLM_MODEL: 'model', MORI_LLM_ENDPOINT: 'http://model.test', MORI_LLM_API_STYLE: apiStyle },
+      fetchImpl: async (_, init) => {
+        body = JSON.parse(init.body)
+        return new Response(apiStyle === 'ollama_native' ? '{"message":{"content":"好"},"done":true}\n' : 'data: [DONE]\n\n')
+      },
+    })
+    const request = { messages: [{ role: 'user', content: '测试' }], tools: [tool] }
+    await llm.stream(request)
+    assert.deepEqual(llm.requestSnapshot(request, true).body, body)
+    assert.equal(body.stream, true)
+    assert.notEqual(llm.requestSnapshot(request).body.stream, true)
+  }
+})
+
+test('explicit Ollama endpoint keeps native object arguments on tool continuation', async () => {
+  const messages = [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'call1', name: 'propose_music', arguments: { query: '轻快' } }] },
+    { role: 'tool', toolCallId: 'call1', content: '{"ok":false}' },
+  ]
+  const llm = createAgentLlm({
+    env: { MORI_LLM_ENDPOINT: 'http://localhost:11434/api/chat', MORI_LLM_API_STYLE: 'ollama_native', MORI_LLM_MODEL: 'qwen3.5:4b' },
+    fetchImpl: async (_, init) => {
+      const body = JSON.parse(init.body)
+      assert.deepEqual(body.messages[0].tool_calls[0].function.arguments, { query: '轻快' })
+      assert.equal(body.messages[1].tool_name, 'propose_music')
+      assert.equal(body.tools, undefined)
+      return Response.json({ done: true, message: { content: '好' } })
+    },
+  })
+  assert.equal((await llm.stream({ messages, toolChoice: 'none' })).content, '好')
+})

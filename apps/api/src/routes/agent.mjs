@@ -162,9 +162,13 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
       })
       if (actionResultToken) memory.pendingActionResults.get(actionResultToken).writing = writing
     }
+    // SSE 已发送 200；业务失败通过末帧传递，不能把上游错误记成用户请求错误。
+    const statusCode = result.success ? 200 : result.statusCode ?? 400
     capabilityStage(correlatedLogRun, result.success ? 'agent_route_completed' : 'agent_route_failed', {
       requestId, exchangeId, runId: result.meta?.runId ?? null, success: result.success,
-      actionType: result.action?.type ?? 'direct_response', actionId: action?.actionId ?? null, httpStatus: result.success ? 200 : 400,
+      actionType: result.action?.type ?? 'direct_response', actionId: action?.actionId ?? null, httpStatus: stream ? 200 : statusCode,
+      resultStatus: statusCode, errorCode: result.errorCode ?? null,
+      hasPendingProposal: Boolean(result.conversationContext?.conversationState?.pendingProposal),
       modelCalls: result.meta?.modelCalls ?? null,
       ...(result.error ? { error: result.error } : {}),
     })
@@ -182,7 +186,7 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
         memory.pendingActionResults.delete(actionResultToken)
         capabilityStage(correlatedLogRun, 'agent_action_cancelled', { actionId: action.actionId, reason: 'client_disconnected_before_dispatch' })
       }
-    } else json(request, response, result.success ? 200 : 400, payload)
+    } else json(request, response, statusCode, payload)
   } catch (error) {
     if (pendingWrite) void pendingWrite.then(() => memory.memoryRepository.appendConversationMessage(conversationRecord(input, memory.memoryUserId, exchangeId, 'user', 'failed', createdAt))).catch(() => undefined)
     capabilityStage({ runId: 'pending', capability: 'conversation_agent', promptVersion: 'unknown', model: 'unknown', requestId, exchangeId }, 'agent_route_failed', { requestId, exchangeId, success: false, httpStatus: error?.statusCode ?? 400, error: error instanceof Error ? error.message : String(error) })

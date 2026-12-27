@@ -1,3 +1,4 @@
+import { ModelTransportError } from '../../infrastructure/agent-llm.mjs'
 import { runUnifiedModelAttempt } from '../../infrastructure/model-attempt.mjs'
 import { safePublicReply, emitVerifiedText } from '../../response/delivery/public-response.mjs'
 import { TOOL_PARAMETERS, COMPACT_MUSIC_TOOL_PARAMETERS, PLAY_PARAMETERS, adaptPlayMusic } from '../tools/contracts.mjs'
@@ -122,7 +123,9 @@ function createGraphAgent(agentLlm, options, precompiledGraph) {
         capabilityStage(logRun, 'agent_error', { error })
         capabilityStage(logRun, 'agent_latency_summary', { phases: logRun.timings, totalMs: meta.latency, status: 'FAILED' })
         capabilityStage(logRun, 'failed', { input, latency: meta.latency, error, modelCalls: meta.modelCalls })
-        return { success: false, error, trace, meta }
+        const failure = deadlineExceeded ? { statusCode: 504, errorCode: 'MODEL_TIMEOUT' }
+          : cause instanceof ModelTransportError ? { statusCode: cause.statusCode, errorCode: cause.code } : {}
+        return { success: false, error, trace, meta, ...failure }
       }
     },
   }
@@ -192,6 +195,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
         playbackState: agentState.playbackState,
         currentTrack: agentState.currentTrack,
         historyCount: agentState.conversationHistory.length,
+        hasPendingProposal: Boolean(agentState.conversationState.pendingProposal),
       })
       // 正式主链只消费已经取得的歌曲 Evidence；不能在 Context 阶段隐式触发
       // 额外 Song Understanding LLM。legacy 模式只留给隔离测试/显式调用。
@@ -293,20 +297,23 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       const initialAttempt = await attemptDecision(initialRequest, 'initial')
 
       let selectedAttempt = initialAttempt
-      let firstResponse = decisionResponse(initialAttempt.response)
-      let contract = validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
+      let firstResponse = initialAttempt.transportError ? null : decisionResponse(initialAttempt.response)
+      let contract = initialAttempt.transportError
+        ? { valid: false, reason: initialAttempt.transportError }
+        : validateDecisionContract(firstResponse, initialAttempt.response.completion, state.toolDefinitions, musicToolSchemaMode)
       const attempts = [attemptLogData(initialAttempt, contract)]
 
       // 只有完全没有 Action 候选时才允许重试。Schema 非法的 Tool Call 虽未执行，
       // 但已经是一个动作候选；再次让模型决策可能产生第二个副作用意图，必须失败关闭。
-      if (!contract.valid && firstResponse.toolCalls.length === 0) {
+      if (!contract.valid && !firstResponse?.toolCalls.length) {
         const protocolFailure = contract.reason === 'PUBLIC_PROTOCOL_OUTPUT'
-        const retryMessages = protocolFailure
+        // 上游传输失败时原样重发，保留用户偏好与紧邻的提议，避免短答失去指代。
+        const retryMessages = initialAttempt.transportError ? state.messages : protocolFailure
           ? [{ ...state.messages[0], content: `${state.messages[0].content}\n\n上次输出协议无效。需要操作时只通过原生 Tool Call 提交参数，不在正文写 JSON。` }, ...state.messages.slice(1)]
           : compactRetryMessages(state.messages)
         capabilityStage(logRun, 'agent_decision_retry_started', {
           reason: contract.reason, noActionCreated: true,
-          initialCompletion: initialAttempt.response.completion ?? null,
+          initialCompletion: initialAttempt.response?.completion ?? null,
           initialMessageCount: state.messages.length,
           retryMessageCount: retryMessages.length,
           initialPromptChars: promptChars(state.messages), retryPromptChars: promptChars(retryMessages),
@@ -457,7 +464,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         musicKnowledgeLookupCount: logRun.musicKnowledgeLookupCount,
         modelLatencyMs: attempts.reduce((total, attempt) => total + attempt.modelLatencyMs, 0),
         ttftMs: selectedAttempt.ttftMs,
-        streamed: selectedAttempt.ttftMs !== null,
+        streamed: selectedAttempt.streaming,
         userVisibleStreamedChars: selectedAttempt.userVisibleStreamedChars,
         streamHeld: selectedAttempt.streamHeld,
         streamHoldReason: selectedAttempt.streamHoldReason,
@@ -728,44 +735,10 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
     },
 
     async finalResponse(state) {
-      logRun.modelCalls = (logRun.modelCalls ?? 0) + 1
-      const modelStartedAt = Date.now()
-      let firstDeltaAt = null
       const request = { messages: [{ ...state.messages[0], content: `${state.messages[0].content}\n\n${UNIFIED_READ_RESPONSE_PROMPT}` }, ...state.messages.slice(1)], tools: [], toolChoice: 'none', maxTokens: 500, signal }
-      capabilityStage(logRun, 'agent_unified_model_started', {
-        phase: 'read_only_tool_final_response', modelCalls: logRun.modelCalls,
-        messageCount: state.messages.length, maxTokens: request.maxTokens,
-      })
-      if (logRun.observabilityMode === 'TRACE') {
-        const requestSnapshot = typeof agentLlm.requestSnapshot === 'function'
-          ? agentLlm.requestSnapshot(request)
-          : { apiStyle: 'injected_transport', endpoint: null, body: { messages: request.messages, tools: [], toolChoice: request.toolChoice, maxTokens: request.maxTokens } }
-        capabilityObservation(logRun, 'TRACE', 'agent_model_request_snapshot', { phase: 'read_only_tool_final_response', modelCall: logRun.modelCalls, request: requestSnapshot })
-      }
-      // 真流式转发收尾文本；完整回复仍过事实门，校验改写时 emitVerifiedText
-      // 用 reset 纠正（低频），常态下已转发文本与最终文本一致、无清屏。
-      const forwardedFinalChunks = []
-      const response = typeof agentLlm.stream === 'function' && onStreamEvent
-        ? await agentLlm.stream(request, (event) => {
-          if (event.type === 'text_delta') {
-            if (firstDeltaAt === null && event.delta.trim()) {
-              firstDeltaAt = Date.now()
-              capabilityStage(logRun, 'agent_unified_first_delta', {
-                phase: 'read_only_tool_final_response', ttftMs: firstDeltaAt - modelStartedAt,
-              })
-            }
-            forwardedFinalChunks.push(event.delta)
-            onStreamEvent({ type: 'delta', text: event.delta })
-          }
-        })
-        : await agentLlm(request)
+      const { response, streaming, modelLatencyMs: finalModelLatencyMs, ttftMs, forwardedChunks: forwardedFinalChunks } =
+        await runUnifiedModelAttempt({ agentLlm, request, onStreamEvent, logRun, phase: 'read_only_tool_final_response' })
       logRun.model = response.model
-      const finalModelLatencyMs = Date.now() - modelStartedAt
-      logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + finalModelLatencyMs
-      capabilityObservation(logRun, 'TRACE', 'agent_model_raw_output', {
-        phase: 'read_only_tool_final_response', modelCall: logRun.modelCalls,
-        raw: { providerToolArguments: response.rawToolArguments ?? null, content: response.content ?? '', toolCalls: response.toolCalls ?? [], completion: response.completion ?? null, tokenUsage: response.tokenUsage ?? null, model: response.model ?? null },
-      })
       const final = normalizeResponse(response)
       // Read-only completion must never dispatch a second tool.
       const finalIncomplete = final.toolCalls.length > 0 || containsProtocolOutput(final.content) || ['incomplete', 'failed'].includes(response.completion?.status)
@@ -816,8 +789,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         tools: state.toolResult?.observations?.map(({ call }) => call.name) ?? [],
         playbackFactIssue: playbackIssue, musicFactIssue: knowledgeIssue, modelCalls: logRun.modelCalls,
         modelLatencyMs: finalModelLatencyMs,
-        ttftMs: firstDeltaAt === null ? null : firstDeltaAt - modelStartedAt,
-        streamed: firstDeltaAt !== null,
+        ttftMs, streamed: streaming,
         musicKnowledgeLookupInvoked: logRun.musicKnowledgeLookupCount > 0,
         musicKnowledgeLookupCount: logRun.musicKnowledgeLookupCount,
       })
@@ -862,12 +834,12 @@ async function timedSource(load, record) {
 }
 
 function attemptLogData(attempt, contract) {
-  const normalized = decisionResponse(attempt.response)
+  const normalized = attempt.response && decisionResponse(attempt.response)
   return {
     phase: attempt.phase, valid: contract.valid, reason: contract.reason, details: contract.details ?? null,
-    decisionType: normalized.decisionType, contentLength: normalized.content.length,
-    toolCallCount: normalized.toolCalls.length, completion: attempt.response.completion ?? null,
-    tokenUsage: attempt.response.tokenUsage ?? null,
+    decisionType: normalized?.decisionType ?? null, contentLength: normalized?.content.length ?? 0,
+    toolCallCount: normalized?.toolCalls.length ?? 0, completion: attempt.response?.completion ?? null,
+    tokenUsage: attempt.response?.tokenUsage ?? null,
     promptChars: attempt.requestPromptChars,
     toolSchemaChars: attempt.toolSchemaChars,
     estimatedPromptTokens: estimateTokens(attempt.requestPromptChars + attempt.toolSchemaChars),

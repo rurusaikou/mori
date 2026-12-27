@@ -1,3 +1,4 @@
+import { ModelTransportError } from './agent-llm.mjs'
 import { capabilityStage, capabilityObservation } from './logger.mjs'
 const promptChars = messages => messages.reduce((sum, message) => sum + String(message.content ?? '').length, 0)
 const estimateTokens = chars => Math.ceil(Number(chars || 0) / 4)
@@ -17,9 +18,10 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
     promptChars: requestPromptChars, toolSchemaChars, estimatedPromptTokens: estimateTokens(requestPromptChars + toolSchemaChars),
     toolCount: request.tools.length, maxTokens: request.maxTokens,
   })
+  const streaming = typeof agentLlm.stream === 'function' && Boolean(onStreamEvent)
   if (logRun.observabilityMode === 'TRACE') {
     const requestSnapshot = typeof agentLlm.requestSnapshot === 'function'
-      ? agentLlm.requestSnapshot(request)
+      ? agentLlm.requestSnapshot(request, streaming)
       : { apiStyle: 'injected_transport', endpoint: null, body: { messages: request.messages, tools: request.tools, toolChoice: request.toolChoice, maxTokens: request.maxTokens } }
     capabilityObservation(logRun, 'TRACE', 'agent_model_request_snapshot', { phase, modelCall: logRun.modelCalls, request: requestSnapshot })
   }
@@ -41,7 +43,7 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
   }
   let response
   try {
-    response = typeof agentLlm.stream === 'function' && onStreamEvent
+    response = streaming
       ? await agentLlm.stream(request, (event) => {
         if (event.type !== 'text_delta') return
         // 空白增量不是用户可见首字，不能用于 TTFT；仍保留在累计内容中，
@@ -51,18 +53,29 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
           capabilityStage(logRun, 'agent_unified_first_delta', { phase, ttftMs: firstDeltaAt - startedAt })
         }
         chunks.push(event.delta)
-        if (!holdForMusicFactCheck && onStreamEvent) forwardSafeSentences(event.delta)
-
+        if (validateText) forwardSafeSentences(event.delta)
+        else {
+          // 只读工具收尾沿用增量转发，完整文案仍由 Runtime 做最终校验。
+          forwardedChunks.push(event.delta)
+          onStreamEvent({ type: 'delta', text: event.delta })
+        }
       })
       : await agentLlm(request)
   } catch (cause) {
+    const modelLatencyMs = Date.now() - startedAt
+    logRun.timings.modelMs = (logRun.timings.modelMs ?? 0) + modelLatencyMs
+    // 只有首个决策且上游明确未交付任何候选时，才复用一次决策重试额度。
+    const canRetry = phase === 'initial' && cause instanceof ModelTransportError && cause.retryable
+      && !request.signal?.aborted && !chunks.length && !forwardedChunks.length
     capabilityStage(logRun, 'agent_unified_transport_failed', {
+      errorCode: cause?.code ?? null, upstreamStatus: cause?.upstreamStatus ?? null, streaming, canRetry,
       phase, error: cause instanceof Error ? cause.message : String(cause),
       modelCalls: logRun.modelCalls, messageCount: request.messages.length,
       promptChars: requestPromptChars, toolSchemaChars, estimatedPromptTokens: estimateTokens(requestPromptChars + toolSchemaChars), toolCount: request.tools.length,
-      maxTokens: request.maxTokens, modelLatencyMs: Date.now() - startedAt,
+      maxTokens: request.maxTokens, modelLatencyMs,
       receivedTextLength: chunks.join('').length,
     })
+    if (canRetry) return { phase, transportError: cause.code, requestPromptChars, toolSchemaChars, modelLatencyMs, ttftMs: null }
     throw cause
   }
   const modelLatencyMs = Date.now() - startedAt
@@ -73,7 +86,7 @@ export async function runUnifiedModelAttempt({ agentLlm, request, onStreamEvent,
     stream: { chunkCount: chunks.length, receivedChars: chunks.join('').length, forwardedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0), held: holdForMusicFactCheck, holdReason: streamHoldReason },
   })
   return {
-    phase, response, chunks, forwardedChunks,
+    phase, response, streaming, chunks, forwardedChunks,
     userVisibleStreamedChars: forwardedChunks.reduce((sum, chunk) => sum + chunk.length, 0),
     streamHeld: holdForMusicFactCheck,
     streamHoldReason,

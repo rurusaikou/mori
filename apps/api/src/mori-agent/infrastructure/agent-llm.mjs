@@ -1,97 +1,101 @@
-/** Native conversational transport for Agent messages and optional function tools. */
+/** A transport failure is distinct from a completed model decision with invalid arguments. */
+export class ModelTransportError extends Error {
+  constructor(code, message, { upstreamStatus, retryable = false, cause } = {}) {
+    super(message, { cause })
+    this.code = code
+    this.upstreamStatus = upstreamStatus
+    this.retryable = retryable
+    this.statusCode = code === 'MODEL_TIMEOUT' ? 504 : 502
+  }
+}
+
 export function createAgentLlm({ fetchImpl = fetch, env = process.env } = {}) {
-  const runAgentLlm = async function runAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, signal }) {
-    const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
+  // Fetch 与 TRACE 共用同一个构造器。流式选项只在实际使用该协议时插入。
+  function build({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200 }, stream) {
+    const apiStyle = env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses'
     if (!['responses', 'chat_completions', 'ollama_native'].includes(apiStyle)) throw new Error(`MORI_LLM_API_STYLE 不支持：${apiStyle}`)
     const model = env.MORI_LLM_MODEL?.trim()
     const endpoint = resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle)
     if (!model || !endpoint) throw new Error('Agent LLM 未配置')
-    const apiKey = env.MORI_LLM_API_KEY?.trim()
-    const sendApiKey = env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false'
-    const headers = { 'Content-Type': 'application/json', ...(apiKey && sendApiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
-    const reasoningEffort = configuredReasoningEffort(env)
-    const native = nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort })
-    const body = native?.body ?? (apiStyle === 'responses'
-      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
-      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }))
-    const response = await fetchImpl(native?.endpoint ?? endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000))]) : AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000)),
-    })
-    const result = await response.json().catch(() => null)
-    if (!response.ok) throw new Error(result?.error?.message || `Agent LLM 请求失败（${response.status}）`)
-    if (native) return parseOllama(result, model)
-    return apiStyle === 'responses' ? parseResponses(result, model) : parseChatCompletions(result, model)
-  }
-  runAgentLlm.stream = async function streamAgentLlm({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200, signal }, onEvent = () => {}) {
-    const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
-    if (!['responses', 'chat_completions', 'ollama_native'].includes(apiStyle)) throw new Error(`MORI_LLM_API_STYLE 不支持：${apiStyle}`)
-    const model = env.MORI_LLM_MODEL?.trim()
-    const endpoint = resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle)
-    if (!model || !endpoint) throw new Error('Agent LLM 未配置')
-    const apiKey = env.MORI_LLM_API_KEY?.trim()
-    const sendApiKey = env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false'
-    const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(apiKey && sendApiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }
-    const reasoningEffort = configuredReasoningEffort(env)
-    const native = nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort }, true)
-    if (native) {
-      const timeout = AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000))
-      const response = await fetchImpl(native.endpoint, {
-        method: 'POST', headers, body: JSON.stringify(native.body),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      })
-      if (!response.ok) {
-        const error = await response.json().catch(() => null)
-        throw new Error(error?.error || `Agent LLM 流请求失败（${response.status}）`)
-      }
-      if (!response.body) throw new Error('Agent LLM 流响应没有 Body')
-      return consumeOllamaStream(response.body, model, onEvent)
+    const params = { model, messages, tools, toolChoice, maxTokens, reasoningEffort: configuredReasoningEffort(env) }
+    const native = nativeOllamaRequest(env, endpoint, params, stream)
+    if (native) return { apiStyle: 'ollama_native', ...native }
+    const body = apiStyle === 'responses' ? responsesBody(params) : chatCompletionsBody(params)
+    if (stream) {
+      body.stream = true
+      if (apiStyle !== 'responses') body.stream_options = { include_usage: true }
     }
-    const body = apiStyle === 'responses'
-      ? { ...responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }), stream: true }
-      : { ...chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort }), stream: true, stream_options: { include_usage: true } }
+    return { apiStyle, endpoint, body }
+  }
+
+  async function send(request, onEvent) {
+    const { apiStyle, endpoint, body } = build(request, Boolean(onEvent))
+    const native = apiStyle === 'ollama_native'
+    const headers = { 'Content-Type': 'application/json' }
+    if (onEvent) headers.Accept = 'text/event-stream'
+    const key = env.MORI_LLM_API_KEY?.trim()
+    if (key && env.MORI_LLM_SEND_API_KEY?.trim().toLowerCase() !== 'false') headers.Authorization = `Bearer ${key}`
     const timeout = AbortSignal.timeout(positiveInteger(env.MORI_LLM_TIMEOUT_MS, 30_000))
-    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
-    const response = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: requestSignal })
-    if (!response.ok) {
-      const error = await response.json().catch(() => null)
-      throw new Error(error?.error?.message || `Agent LLM 流请求失败（${response.status}）`)
+    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+    let response
+    try {
+      response = await fetchImpl(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal })
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        const message = result?.error?.message ?? result?.error
+        throw new ModelTransportError('MODEL_HTTP_ERROR', typeof message === 'string' ? message : `Agent LLM 请求失败（${response.status}）`, {
+          upstreamStatus: response.status, retryable: response.status >= 500,
+        })
+      }
+      if (onEvent) {
+        if (!response.body) throw new ModelTransportError('MODEL_INCOMPLETE', 'Agent LLM 流响应没有 Body')
+        const consume = native ? consumeOllamaStream : apiStyle === 'responses' ? consumeResponsesStream : consumeChatStream
+        return await consume(response.body, body.model, onEvent)
+      }
+      const result = await response.json()
+      if (result?.error) throw new ModelTransportError('MODEL_PROVIDER_ERROR', result.error.message ?? result.error)
+      const parse = native ? parseOllama : apiStyle === 'responses' ? parseResponses : parseChatCompletions
+      return parse(result, body.model)
+    } catch (cause) {
+      if (request.signal?.aborted) throw request.signal.reason
+      if (timeout.aborted || cause?.name === 'TimeoutError') throw new ModelTransportError('MODEL_TIMEOUT', '模型请求超时', { cause })
+      if (cause instanceof ModelTransportError) throw cause
+      // 收到响应后无法排除已有工具片段，禁止因解码、流中断或参数错误重放。
+      const code = cause instanceof SyntaxError ? 'MODEL_DECODE_ERROR' : !response || cause instanceof TypeError ? 'MODEL_NETWORK_ERROR' : 'MODEL_PROTOCOL_ERROR'
+      throw new ModelTransportError(code, cause?.message ?? String(cause), { cause, retryable: !response && cause instanceof TypeError })
     }
-    if (!response.body) throw new Error('Agent LLM 流响应没有 Body')
-    return apiStyle === 'responses'
-      ? consumeResponsesStream(response.body, model, onEvent)
-      : consumeChatStream(response.body, model, onEvent)
   }
-  // Observability uses the exact protocol body builder used by fetch. Headers are intentionally
-  // excluded so API keys and Authorization values can never enter Agent logs.
-  runAgentLlm.requestSnapshot = function requestSnapshot({ messages, tools = [], toolChoice = 'auto', maxTokens = 1200 }) {
-    const apiStyle = (env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses')
-    const model = env.MORI_LLM_MODEL?.trim() ?? null
-    const reasoningEffort = configuredReasoningEffort(env)
-    const native = nativeOllamaRequest(env, resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle), { model, messages, tools, toolChoice, maxTokens, reasoningEffort })
-    if (native) return { apiStyle: 'ollama_native', endpoint: safeEndpoint(native.endpoint), body: native.body }
-    const body = apiStyle === 'responses'
-      ? responsesBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
-      : chatCompletionsBody({ model, messages, tools, toolChoice, maxTokens, reasoningEffort })
-    return { apiStyle, endpoint: safeEndpoint(resolveEndpoint(env.MORI_LLM_ENDPOINT?.trim(), apiStyle)), body }
+
+  const runAgentLlm = request => send(request)
+  runAgentLlm.stream = (request, onEvent = () => {}) => send(request, onEvent)
+  runAgentLlm.requestSnapshot = (request, stream = false) => {
+    const snapshot = build(request, stream)
+    return { ...snapshot, endpoint: safeEndpoint(snapshot.endpoint) }
   }
   return runAgentLlm
 }
 
-// Ollama's native tool protocol uses object arguments, not OpenAI SSE fragments.
-// Only automatic first-pass tool decisions use it; explicit tool_choice and read-only
-// continuations retain their configured protocol. No semantic routing is done here.
+// 对兼容端点只自动切换首轮工具请求。显式 /api/chat 的工具回传也必须使用
+// Ollama 对象参数，否则服务端会把 OpenAI 的 JSON 字符串再次当作对象解析。
 function nativeOllamaRequest(env, endpoint, { model, messages, tools, toolChoice, maxTokens, reasoningEffort }, stream = false) {
-  if (!endpoint || (!tools.length && new URL(endpoint).pathname !== "/api/chat") || (toolChoice !== 'auto' && new URL(endpoint).pathname !== '/api/chat') || messages.some(m => m.role === 'tool' || m.toolCalls?.length)) return null
   const url = new URL(endpoint)
+  if (url.pathname !== '/api/chat' && (!tools.length || toolChoice !== 'auto' || messages.some(m => m.role === 'tool' || m.toolCalls?.length))) return null
   const mode = env.MORI_AGENT_OLLAMA_NATIVE?.trim().toLowerCase()
   const localOllama = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && url.port === '11434' && ['/v1/chat/completions','/api/chat'].includes(url.pathname)
   if (url.pathname !== '/api/chat' && (mode === 'false' || (mode !== 'true' && !localOllama))) return null
   url.pathname = '/api/chat'
+  const names = new Map()
+  const nativeMessages = messages.map(message => {
+    if (message.role === 'tool') return { role: 'tool', tool_name: names.get(message.toolCallId), content: message.content }
+    if (!message.toolCalls?.length) return chatMessage(message)
+    const tool_calls = message.toolCalls.map(call => {
+      names.set(call.id, call.name)
+      return { function: { name: call.name, arguments: call.arguments } }
+    })
+    return { role: 'assistant', content: message.content ?? '', tool_calls }
+  })
   return { endpoint: url.toString(), body: {
-    model, messages: messages.map(chatMessage), stream,
+    model, messages: nativeMessages, stream,
     ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) } : {}),
     options: { num_predict: maxTokens },
     ...(reasoningEffort === 'none' ? { think: false } : {}),
@@ -111,7 +115,7 @@ async function consumeOllamaStream(body, fallbackModel, onEvent) {
   const consumeLine = (line) => {
     if (!line.trim()) return
     const chunk = JSON.parse(line)
-    if (chunk.error) throw new Error(chunk.error)
+    if (chunk.error) throw new ModelTransportError('MODEL_PROVIDER_ERROR', chunk.error, { retryable: !content && !toolCalls.length && !chunk.message?.tool_calls?.length })
     model = chunk.model || model
     const delta = chunk.message?.content ?? ''
     if (delta) { content += delta; onEvent({ type: 'text_delta', delta }) }
@@ -133,12 +137,12 @@ async function consumeOllamaStream(body, fallbackModel, onEvent) {
   } finally {
     reader.releaseLock()
   }
-  if (!final) throw new Error('Ollama native stream incomplete')
+  if (!final) throw new ModelTransportError('MODEL_INCOMPLETE', 'Ollama native stream incomplete')
   return parseOllama({ ...final, message: { content, tool_calls: toolCalls } }, fallbackModel)
 }
 
 function parseOllama(result, fallbackModel) {
-  if (!result?.message || result.error || result.done !== true) throw new Error(result?.error || 'Ollama native response incomplete')
+  if (!result?.message || result.error || result.done !== true) throw new ModelTransportError('MODEL_INCOMPLETE', result?.error || 'Ollama native response incomplete')
   const raw = result.message.tool_calls ?? []
   const toolCalls = raw.map(call => ({ id: String(call.id || `call-${randomId()}`), name: String(call.function?.name ?? ''), arguments: parseArguments(call.function?.arguments) }))
   const finishReason = result.done_reason ?? 'stop'
@@ -168,8 +172,8 @@ async function consumeChatStream(body, fallbackModel, onEvent) {
   const calls = new Map()
   for await (const data of readSseData(body)) {
     if (data === '[DONE]') break
-    const chunk = parseSseJson(data)
-    if (!chunk) continue
+    const chunk = JSON.parse(data)
+    if (chunk.error) throw new ModelTransportError('MODEL_PROVIDER_ERROR', chunk.error.message ?? chunk.error)
     model = chunk.model || model
     tokenUsage = chunk.usage ?? tokenUsage
     finishReason = chunk.choices?.[0]?.finish_reason ?? finishReason
@@ -201,8 +205,9 @@ async function consumeResponsesStream(body, fallbackModel, onEvent) {
   let completion = { status: 'unknown', finishReason: null, incompleteDetails: null }
   const calls = new Map()
   for await (const data of readSseData(body)) {
-    const event = parseSseJson(data)
-    if (!event) continue
+    if (data === '[DONE]') break
+    const event = JSON.parse(data)
+    if (event.type === 'error') throw new ModelTransportError('MODEL_PROVIDER_ERROR', event.message ?? 'Agent LLM 流请求失败')
     if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
       content += event.delta
       onEvent({ type: 'text_delta', delta: event.delta })
@@ -238,7 +243,7 @@ async function consumeResponsesStream(body, fallbackModel, onEvent) {
         tokenUsage: incomplete.tokenUsage ?? tokenUsage,
       }
     } else if (event.type === 'response.failed') {
-      throw new Error(event.response?.error?.message || 'Agent LLM 流请求失败')
+      throw new ModelTransportError('MODEL_PROVIDER_ERROR', event.response?.error?.message || 'Agent LLM 流请求失败')
     }
   }
   const toolCalls = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => ({
@@ -272,9 +277,6 @@ async function* readSseData(body) {
   }
 }
 
-function parseSseJson(value) {
-  try { return JSON.parse(value) } catch { return null }
-}
 
 function randomId() { return Math.random().toString(36).slice(2, 10) }
 

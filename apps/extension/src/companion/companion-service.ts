@@ -247,6 +247,10 @@ async function requestAgentReply(
       onStreamEvent?.({ phase: 'started' })
       result = await readAgentEventStream(response, onStreamEvent)
     } else result = await response.json() as AgentRunResponse
+    if (!result.success && (result.statusCode === 502 || result.statusCode === 504)) {
+      logError('conversation', 'agent_http_request_failed', new Error(result.errorCode), { requestId, statusCode: result.statusCode })
+      return { reply: '刚才那条我没能回完，你愿意再试一次吗？' }
+    }
     if (!response.ok || !result.success || !result.finalResponse?.trim()) throw new Error(result.error || `Agent HTTP ${response.status}`)
     if (result.action && (!result.action.actionId || !result.actionResultToken || !result.exchangeId || !result.meta?.runId || !Number.isFinite(result.action.executeBefore))) throw new Error('Agent Action Contract 不完整，请同步升级 API 与 Extension')
     logInfo('conversation', 'agent_http_request_completed', { requestId: requestId ?? null, exchangeId: result.exchangeId ?? null, agentRunId: result.meta?.runId ?? null, httpStatus: response.status, actionType: result.action?.type ?? 'direct_response' })
@@ -368,6 +372,8 @@ export type MusicRequestAction = {
 type PlaybackControlAction = { contractVersion?: 2; actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string; actionType?: 'PLAYBACK_CONTROL'; parameters?: { command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS' } }
 export type AgentClientAction = MusicRequestAction | PlaybackControlAction
 type AgentRunResponse = {
+  statusCode?: number
+  errorCode?: string
   success?: boolean
   finalResponse?: string
   error?: string
