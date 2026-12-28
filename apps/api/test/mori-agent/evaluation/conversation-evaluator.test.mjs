@@ -34,8 +34,34 @@ test('rubric detects dropped playlist and latest-release query constraints', () 
   const missing = evaluateConversationCase(testCase, base)
   assert.equal(missing.passed, false)
   assert.ok(missing.issues.some((issue) => issue.includes('query scope')))
+  assert.equal(summarizeEvaluationRun([missing]).action.accuracy, 0)
   const complete = evaluateConversationCase(testCase, { ...base, action: { ...base.action, musicQuery: { entity: { artist: '徐佳莹', title: null, album: null, version: null }, scope: { type: 'PLAYLIST', playlistId: null, playlistName: '夜晚' }, filters: [], preferences: null, sort: [{ field: 'RELEASE_DATE', direction: 'DESC' }], exclusions: { uris: [] }, limit: 1 } } })
   assert.equal(complete.passed, true)
+})
+
+test('a failed runtime cannot earn credit for a chat decision or for not creating an action', () => {
+  const chat = UNIFIED_CONVERSATION_CASES.find((item) => item.id === 'respect-chat-preference-across-turns')
+  const failure = evaluateConversationCase(chat, { success: false, error: 'deadline' })
+  const summary = summarizeEvaluationRun([failure])
+  assert.equal(summary.decision.accuracy, 0)
+  assert.equal(summary.action.accuracy, 0)
+})
+
+test('paired replays change only the wording and reject verbal pause or lost proposal conditions', () => {
+  for (const [id, variant, action] of [
+    ['implicit-stop-while-playing', 'implicit-stop-emphatic', null],
+    ['accept-restored-music-proposal', 'accept-restored-music-proposal-short', { type: 'music_request', intent: 'RECOMMEND', query: '行啊 你试试' }],
+  ]) {
+    const [a, b] = [id, variant].map(key => UNIFIED_CONVERSATION_CASES.find(item => item.id === key))
+    assert.notEqual(a.input.userMessage, b.input.userMessage)
+    assert.deepEqual({ ...a.input, userMessage: b.input.userMessage }, b.input)
+    assert.deepEqual(a.expectedAction, b.expectedAction)
+    for (const sample of [a, b]) {
+      const result = evaluateConversationCase(sample, { success: true, finalResponse: '好。', meta: { runId: 'fixture' }, action })
+      assert.equal(result.runtimeStatus, 'SUCCESS')
+      assert.equal(result.taskStatus, 'FAILED')
+    }
+  }
 })
 
 test('rubric distinguishes chat, search, recommend, playback control, and proposal decisions', () => {
@@ -66,11 +92,18 @@ test('rubric accepts an on-topic, non-fabricated teacher update', () => {
 
 test('evaluation summary reports decision, action, latency and provider token baselines', () => {
   const summary = summarizeEvaluationRun([
-    { id: 'a', category: 'decision_stability', passed: true, issues: [], expectedDecisionType: 'CHAT', decisionEvaluated: true, actionEvaluated: true, latencyMs: 100, modelCalls: 1, tokenUsage: { prompt_tokens: 600, completion_tokens: 20, total_tokens: 620 } },
-    { id: 'b', category: 'music_request', passed: false, issues: ['decision type: expected RECOMMEND, got CHAT', 'missing expected action: music_request'], expectedDecisionType: 'RECOMMEND', decisionEvaluated: true, actionEvaluated: true, latencyMs: 900, modelCalls: 1, tokenUsage: { initialCall: { input_tokens: 700, output_tokens: 30, total_tokens: 730 } } },
+    evaluateConversationCase(
+      { id: 'a', category: 'decision_stability', expectedDecisionType: 'CHAT', expectedAction: null },
+      { success: true, finalResponse: '好。', meta: { latency: 100, modelCalls: 1, tokenUsage: { prompt_tokens: 600, completion_tokens: 20, total_tokens: 620 } } },
+    ),
+    evaluateConversationCase(
+      { id: 'b', category: 'music_request', expectedDecisionType: 'RECOMMEND', expectedAction: { type: 'music_request' } },
+      { success: true, finalResponse: '好。', meta: { latency: 900, modelCalls: 1, tokenUsage: { initialCall: { input_tokens: 700, output_tokens: 30, total_tokens: 730 } } } },
+    ),
   ], 'baseline')
 
   assert.equal(summary.passRate, 0.5)
+  assert.equal(summary.runtime.accuracy, 1)
   assert.equal(summary.decision.accuracy, 0.5)
   assert.equal(summary.action.accuracy, 0.5)
   assert.deepEqual(summary.latencyMs, { p50: 100, p95: 900, samples: 2 })

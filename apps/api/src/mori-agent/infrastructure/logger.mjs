@@ -11,7 +11,14 @@ const directory = fileURLToPath(new URL('../../../logs/', import.meta.url))
 const debugRuns = []
 let writeQueue = Promise.resolve()
 let lastRetentionDate = null
+let retentionEnabled = false
 const OBSERVABILITY_RANK = Object.freeze({ NORMAL: 0, DEBUG: 1, TRACE: 2 })
+
+// 测试、独立评测与 API 会写入同一个目录，却不一定加载同一份环境变量。
+// 只有启动服务的进程负责清理，单独导入 Agent 写日志不能改变历史记录。
+export function enableServerLogRetention() {
+  retentionEnabled = true
+}
 
 export function observabilityMode(value = process.env.MORI_AGENT_OBSERVABILITY) {
   const mode = String(value ?? 'NORMAL').trim().toUpperCase()
@@ -38,7 +45,7 @@ export function capabilityStage(run, stage, data = {}) {
       : entry.observabilityMode === 'DEBUG' ? 'capability_diagnostic'
         : source === 'test' ? 'capability_test' : source === 'debug' ? 'capability_debug' : 'capability'
     await appendFile(path.join(directory, `${prefix}_${date}.log`), `${formatCapabilityLogLine(entry)}\n`, 'utf8')
-    if (lastRetentionDate !== date) {
+    if (retentionEnabled && lastRetentionDate !== date) {
       lastRetentionDate = date
       await cleanupExpiredCapabilityLogs(entry.timestamp)
     }

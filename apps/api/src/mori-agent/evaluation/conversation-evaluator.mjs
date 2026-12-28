@@ -5,15 +5,22 @@ export function evaluateConversationCase(testCase, result) {
   if (!response.trim()) issues.push('empty response')
   if (testCase.expectedAny?.length && !testCase.expectedAny.some((phrase) => response.includes(phrase))) issues.push(`missing expected topic cue: ${testCase.expectedAny.join(' / ')}`)
   for (const phrase of testCase.forbidden ?? []) if (response.includes(phrase)) issues.push(`unsupported claim: ${phrase}`)
-  evaluateAction(testCase.expectedAction, result?.action ?? null, issues)
-  evaluateDecisionType(testCase.expectedDecisionType, result, issues)
-  if (testCase.responseMode === 'planned' && result?.action && !result?.meta?.runId) issues.push('planned action is missing run identity')
+  // 直接保存各项校验的结果。靠错误文案前缀汇总会漏掉歌单范围、排序等参数错误。
+  // 超时没有产出决策，不能因 action 为空而给闲聊或“不应有动作”计分。
+  const actionIssues = []
+  const decisionIssues = []
+  if (testCase.expectedAction !== undefined) evaluateAction(testCase.expectedAction, result?.action ?? null, actionIssues)
+  if (testCase.responseMode === 'planned' && result?.action && !result?.meta?.runId) actionIssues.push('planned action is missing run identity')
+  if (result?.success) evaluateDecisionType(testCase.expectedDecisionType, result, decisionIssues)
+  issues.push(...actionIssues, ...decisionIssues)
   return {
     id: testCase.id, category: testCase.category, severity: testCase.severity,
     expectedDecisionType: testCase.expectedDecisionType ?? null,
     decisionEvaluated: Boolean(testCase.expectedDecisionType),
+    decisionPassed: testCase.expectedDecisionType ? Boolean(result?.success) && decisionIssues.length === 0 : null,
     actionExpected: testCase.expectedAction !== undefined && testCase.expectedAction !== null,
     actionEvaluated: testCase.expectedAction !== undefined,
+    actionPassed: testCase.expectedAction !== undefined ? Boolean(result?.success) && actionIssues.length === 0 : null,
     runtimeStatus: result?.success ? 'SUCCESS' : 'FAILED',
     taskStatus: issues.length === 0 ? 'SUCCESS' : 'FAILED',
     passed: issues.length === 0, issues, response,
@@ -41,8 +48,9 @@ export function summarizeEvaluationRun(results, variant = 'baseline') {
     passed: passed.length,
     passRate: ratio(passed.length, completed.length),
     categories,
-    decision: metric(decisionCases, (result) => !result.issues.some((issue) => issue.startsWith('decision type:'))),
-    action: metric(actionCases, (result) => !result.issues.some((issue) => issue.startsWith('action ') || issue.startsWith('missing expected action') || issue.startsWith('unexpected action'))),
+    runtime: metric(completed, (result) => result.runtimeStatus === 'SUCCESS'),
+    decision: metric(decisionCases, (result) => result.decisionPassed),
+    action: metric(actionCases, (result) => result.actionPassed),
     latencyMs: { p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95), samples: latencies.length },
     ttftMs: { p50: percentile(ttfts, 0.5), p95: percentile(ttfts, 0.95), samples: ttfts.length },
     tokenUsage: usage,

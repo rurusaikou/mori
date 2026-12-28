@@ -83,7 +83,7 @@ MORI_AGENT_LOG_RETENTION_DAYS=14
 | `DEBUG` | 增加 Context 来源、检索状态、筛选过程、Prompt 模块统计和上下文预算 | `apps/api/logs/capability_diagnostic_YYYY-MM-DD.log` |
 | `TRACE` | 在 DEBUG 基础上记录完整 Context、Prompt、实际模型请求、模型原始输出、流式统计和回复后处理前后差异 | `apps/api/logs/capability_trace_YYYY-MM-DD.log` |
 
-NORMAL 下，调试和测试来源分别使用 `capability_debug_`、`capability_test_` 前缀。DEBUG 和 TRACE 按观测级别选文件，优先于来源。日志按本机日期追加，触发对应事件后才创建。每个进程在当天首次写入时检查过期文件。TRACE 单独计算保留期，设为 0 仍按 3 天处理。
+NORMAL 下，调试和测试来源分别使用 `capability_debug_`、`capability_test_` 前缀。DEBUG 和 TRACE 按观测级别选文件，优先于来源。日志按本机日期追加，触发对应事件后才创建。只有 API 服务监听成功后，才会在当天首次写入 Capability 日志时检查过期文件。独立测试和评测只追加日志。TRACE 单独计算保留期，设为 0 仍按 3 天处理。
 
 普通日志也可能包含用户原话。TRACE 用于受控本地排障。它可能包含用户对话、Memory、播放上下文和完整 Prompt，排查结束后应恢复 `NORMAL`，不要长期在共享或生产环境开启。API Key、Access Token、Refresh Token、Authorization Header、Cookie、密码和 Action Result Token 会在写入前递归脱敏；日志不记录模型隐藏思维过程。
 
@@ -123,13 +123,15 @@ Provider 返回带来源的有限事实，Lookup 负责确定性匹配、超时�
 
 ## 真实模型评测
 
-`pnpm test:api` 运行离线回归。真实模型评测读取本地配置，评估脚本默认使用 legacy。要对齐正式工具结构，在 macOS 或 Linux 上运行以下命令。
+`pnpm test:api` 运行离线回归。真实模型评测默认沿用 unified 入口和 legacy 工具结构。要复测默认服务的 LangGraph 入口和 flat 工具结构，在 macOS 或 Linux 上运行以下命令。
 
 ```bash
-MORI_EVAL_MUSIC_SCHEMA_MODE=flat pnpm eval:unified
+MORI_EVAL_RUNTIME=langgraph MORI_EVAL_MUSIC_SCHEMA_MODE=flat pnpm eval:unified
 ```
 
 可用 `MORI_EVAL_CASES` 指定逗号分隔的样本 ID，`MORI_EVAL_REPEAT` 控制重复次数。评估使用真实模型、模拟输入和动作计划，不执行播放。结果输出到终端，脚本启用了 TRACE，注意本地日志中的样本文本。自动评分仍需人工复核。
+
+先看汇总的 `runtime` 判断请求是否跑完，再看 `passRate` 判断用例是否通过。逐条记录中的 `directRoute` 标出命中的快捷路径，`runId` 用于查日志。比如同一条“轻快”提议下，回复“行”和“行啊 你试试”都应保留原选歌条件。只生成 RECOMMEND 动作还不够。
 
 ## 会话与长期记忆
 

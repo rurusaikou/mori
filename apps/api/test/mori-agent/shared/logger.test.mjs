@@ -1,7 +1,35 @@
 /** 验证 Capability 阶段日志对开发者可读，避免退回纯 JSON 串。 */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { formatCapabilityLogLine, observabilityMode, sanitizeLogData } from '../../../src/mori-agent/infrastructure/logger.mjs'
+
+test('standalone evaluations cannot prune server traces with their own retention defaults', async t => {
+  // 仅对临时目录中的合成日志执行清理。子进程退出时异步日志队列已排空。
+  const root = await mkdtemp(join(tmpdir(), 'mori-retention-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const source = join(root, 'src/mori-agent/infrastructure')
+  const logs = join(root, 'logs')
+  await mkdir(source, { recursive: true })
+  await mkdir(logs)
+  await copyFile(new URL('../../../src/mori-agent/infrastructure/logger.mjs', import.meta.url), join(source, 'logger.mjs'))
+  const trace = join(logs, 'capability_trace_2020-01-01.log')
+  await writeFile(trace, 'fixture')
+  const run = (init, env = {}) => execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { capabilityStage, enableServerLogRetention } from './logger.mjs'
+    ${init}
+    capabilityStage({ runId: 'probe', logSource: 'test' }, 'probe')
+  `], { cwd: source, env })
+  run('')
+  assert.equal(await readFile(trace, 'utf8'), 'fixture')
+  run('enableServerLogRetention()', { MORI_AGENT_TRACE_RETENTION_DAYS: '36500' })
+  assert.equal(await readFile(trace, 'utf8'), 'fixture')
+  run('enableServerLogRetention()')
+  await assert.rejects(readFile(trace), { code: 'ENOENT' })
+})
 
 test('observability defaults to NORMAL and log sanitization removes credentials only', () => {
   assert.equal(observabilityMode(), 'NORMAL')

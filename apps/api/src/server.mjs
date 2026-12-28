@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { isAllowedOrigin, json } from './http.mjs'
 import { logError, logInfo } from './logging.mjs'
+import { enableServerLogRetention } from './mori-agent/infrastructure/logger.mjs'
 import { handleLogsRoute } from './routes/logs.mjs'
 import { createMusicProfileRoute, createCachedMusicFeaturesRoute } from './routes/music-profile.mjs'
 import { createCapabilityRegistry } from './mori-agent/agent/decision/capability-registry.mjs'
@@ -128,4 +129,7 @@ createServer(async (request, response) => {
   if (request.method === 'POST' && request.url === '/music-features') { await handleCachedMusicFeaturesRoute(request, response); return }
   if (request.method === 'POST' && request.url === '/music-profile') { await handleMusicProfileRoute(request, response); return }
   json(request, response, 404, { error: 'Not found' })
-}).listen(port, '127.0.0.1', () => logInfo('server', 'listening', { url: `http://127.0.0.1:${port}`, cachedFeatures: featureStore.size }))
+}).listen(port, '127.0.0.1', () => {
+  enableServerLogRetention()
+  logInfo('server', 'listening', { url: `http://127.0.0.1:${port}`, cachedFeatures: featureStore.size })
+})

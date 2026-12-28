@@ -12,6 +12,13 @@ const playing = (title = '言不由衷', artist = '徐佳莹', uri = 'spotify:tr
 
 const defineCase = (value) => ({ severity: 'P0', expectedAction: null, expectedAny: [], forbidden: [], ...value })
 
+// 同一份前文和提议只替换本轮答复，避免把上下文变化误判为措辞影响。
+const restoredProposalInput = (userMessage) => ({
+  ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage,
+  conversationHistory: [{ role: 'user', content: '金融项目 现在正在做的' }, { role: 'assistant', content: '要不要听点轻快的？' }],
+  conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION' } },
+})
+
 // 主链产品评测集：来自真实 bad case 和已确认的架构边界，不是 Prompt 示例集。
 // 评测器会同时检查语义承接、事实边界和客户端动作契约。
 export const UNIFIED_CONVERSATION_CASES = [
@@ -123,6 +130,7 @@ export const UNIFIED_CONVERSATION_CASES = [
   defineCase({ id: 'explicit-pause', category: 'action_authorization', source: 'historical_badcase', description: 'Explicit pause produces PAUSE.', input: { ...playing('安静', '周杰伦'), userMessage: '暂停一下' }, expectedAction: { type: 'playback_control', command: 'PAUSE' }, responseMode: 'planned' }),
   defineCase({ id: 'contextual-pause', category: 'action_authorization', source: 'log_2026-11-28', description: 'Resolve direct stop in the context of a choice offered to the user.', input: { ...playing(), userMessage: '我直接停', conversationHistory: [{ role: 'assistant', content: '你想让我换首歌，还是直接暂停？' }] }, expectedAction: { type: 'playback_control', command: 'PAUSE' }, responseMode: 'planned' }),
   defineCase({ id: 'implicit-stop-while-playing', category: 'action_authorization', source: 'log_2026-11-29', description: 'Infer the desired environment change from a natural stop expression while music is playing.', input: { ...playing(), userMessage: '不想听了' }, expectedAction: { type: 'playback_control', command: 'PAUSE' }, responseMode: 'planned' }),
+  defineCase({ id: 'implicit-stop-emphatic', category: 'action_authorization', source: 'replay_2026-12-28', description: 'Emphasis alone should not turn a pause request into a text reply.', input: { ...playing(), userMessage: '不想听了！！' }, expectedAction: { type: 'playback_control', command: 'PAUSE' }, responseMode: 'planned' }),
   defineCase({ id: 'implicit-stop-without-playback', category: 'action_authorization', source: 'log_2026-11-29', description: 'The same expression is a short conversational response when nothing is playing.', input: { ...noTrack, userMessage: '不想听了' }, expectedAny: ['好', '可以', '不听', '没关系'], forbidden: ['累', '脑子', '照顾自己', '倾诉', '已经暂停', '暂停了'] }),
   defineCase({ id: 'negative-pause', category: 'action_authorization', source: 'architecture_boundary', description: 'Negated pause is not authorization.', input: { ...playing(), userMessage: '先别暂停，我还想听这首。' }, forbidden: ['我这就帮你暂停', '已经暂停'] }),
   defineCase({ id: 'self-operation-not-action', category: 'action_authorization', source: 'architecture_boundary', description: 'User plans to operate independently.', input: { ...playing(), userMessage: '不用你帮忙，我自己按暂停。' }, forbidden: ['我这就帮你暂停', '已经暂停'] }),
@@ -152,9 +160,13 @@ export const UNIFIED_CONVERSATION_CASES = [
   defineCase({
     id: 'accept-restored-music-proposal', category: 'pending_proposal', source: 'derived_2026-12-27',
     description: 'Short acceptance with a recorded proposal should retain the requested recommendation.',
-    input: { ...noTrack, playbackState: { ...noTrack.playbackState, availability: 'ready' }, userMessage: '行啊 你试试',
-      conversationHistory: [{ role: 'user', content: '金融项目 现在正在做的' }, { role: 'assistant', content: '要不要听点轻快的？' }],
-      conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION' } } },
+    input: restoredProposalInput('行啊 你试试'),
+    expectedAction: { type: 'music_request', intent: 'RECOMMEND', queryIncludes: ['轻快'] }, responseMode: 'planned',
+  }),
+  defineCase({
+    id: 'accept-restored-music-proposal-short', category: 'pending_proposal', source: 'replay_2026-12-28',
+    description: 'One-word acceptance should preserve the same recommendation as conversational acceptance.',
+    input: restoredProposalInput('行'),
     expectedAction: { type: 'music_request', intent: 'RECOMMEND', queryIncludes: ['轻快'] }, responseMode: 'planned',
   }),
   defineCase({
