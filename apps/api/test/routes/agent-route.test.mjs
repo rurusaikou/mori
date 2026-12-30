@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { createAgentRoutes } from '../../src/routes/agent.mjs'
+import { createMoriAgent } from '../../src/mori-agent/agent/runtime/index.mjs'
 import { createThreadHistory } from '../../src/mori-agent/memory/archive/thread-history.mjs'
 import { recentCapabilityLogs } from '../../src/mori-agent/infrastructure/logger.mjs'
 
@@ -162,6 +163,108 @@ test('streams Agent progress and then sends the ordinary final result event', as
   assert.match(payload, /"text":"你好，"/u)
   assert.match(payload, /"type":"result"/u)
   assert.match(payload, /"finalResponse":"你好，我在。"/u)
+})
+
+test('a restored proposal, confirmation and settled recommendation survive a client refresh', async () => {
+  const requests = []
+  const productAgent = createMoriAgent(async request => {
+    requests.push(request)
+    return requests.length === 1 ? { content: '', toolCalls: [
+      { name: 'propose_music', arguments: { query: '轻快', response: '要不要听点轻快的？' } },
+    ] } : { content: '按刚才说的方向挑的。', toolCalls: [] }
+  }, { musicSearchMode: 'library', logSource: 'test' })
+  const threads = createThreadHistory()
+  const route = createAgentRoutes({ productAgent, threads })
+  const threadId = crypto.randomUUID()
+  const key = JSON.stringify([null, threadId])
+  const run = (userMessage, extra) => call(route, '/agent/run', { threadId, userMessage, ...extra })
+  const proposed = await run('先给个建议')
+  assert.equal(proposed.body.action, undefined)
+  assert.equal(proposed.body.conversationContext.conversationState.pendingProposal.query, '轻快')
+  const { body: plan } = await run('行')
+  assert.equal(plan.action.query, '轻快')
+  assert.equal(requests.length, 1)
+  const waiting = await threads.read(key)
+  assert.equal(waiting.pendingProposal, null)
+  assert.equal(waiting.history.length, 2, 'only the original proposal is committed while waiting for confirmation')
+  const selectedTrack = { title: '歌曲A', artist: '歌手A', uri: 'spotify:track:a', other: 'not stored' }
+  const terminal = {
+    actionId: plan.action.actionId, actionResultToken: plan.actionResultToken, runId: plan.meta.runId, exchangeId: plan.exchangeId,
+    lifecycle: 'SETTLED', resultVersion: 1, settledAt: Date.now(), outcome: 'SUCCESS', selectedTrack,
+    observedPlayback: { isPlaying: true, track: selectedTrack, observedAt: Date.now() },
+    finalResponse: '就听这首吧。', recommendationEvidence: {
+      method: 'LIBRARY_RANKING', source: 'user_library', candidateCount: 2, reasons: ['来自收藏歌单'],
+      missingFeatures: [], matchedFeatures: [],
+    },
+  }
+  assert.equal((await call(route, '/agent/action-result', terminal)).status, 200)
+  assert.equal((await call(route, '/agent/action-result', terminal)).body.duplicate, true)
+  const saved = await threads.read(key)
+  assert.equal(saved.history.length, 4)
+  assert.equal(saved.pendingProposal, null)
+  assert.equal(saved.history.at(-1).musicAction?.selectedTrack?.uri, selectedTrack.uri)
+  assert.equal(saved.history.at(-1).musicAction.selectedTrack.other, undefined)
+  assert.ok(!JSON.stringify(saved).includes(terminal.actionResultToken))
+  const next = await run('为什么选它？', { conversationHistory: [{ role: 'assistant', content: terminal.finalResponse }],
+    playbackState: { status: 'none', currentTrack: null, availability: 'ready' } })
+  assert.equal(next.body.action, undefined)
+  const system = requests.at(-1).messages[0].content
+  assert.match(system, /来自收藏歌单/u)
+  assert.match(system, /歌曲A/u)
+  assert.match(system, /该动作搜索\/选歌条件：轻快/u)
+  assert.ok(!system.includes('待用户确认的音乐建议'))
+})
+
+test('concurrent confirmation of one checkpoint issues only one client action', async () => {
+  const threads = createThreadHistory()
+  const threadId = crypto.randomUUID()
+  const key = JSON.stringify([null, threadId])
+  const pendingProposal = { type: 'RECOMMEND', query: '爵士', status: 'AWAITING_CONFIRMATION' }
+  await threads.save(key, '听什么', '来点爵士？', new Date().toISOString(), [], null, pendingProposal)
+  const agent = createMoriAgent(async () => ({ content: '好。', toolCalls: [] }), { musicSearchMode: 'library', logSource: 'test' })
+  let arrivals = 0
+  const both = Promise.withResolvers()
+  const route = createAgentRoutes({ threads, productAgent: { async execute(input, config) {
+    // 让两个请求同时读到旧提议，验证发放令牌的边界，不依赖网络快慢。
+    if (++arrivals === 2) both.resolve()
+    await both.promise
+    return agent.execute(input, config)
+  } } })
+  const confirm = () => call(route, '/agent/run', { threadId, userMessage: '好', conversationState: { pendingProposal } })
+  const results = await Promise.all([confirm(), confirm()])
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
+  assert.equal(results.filter(r => r.body.actionResultToken).length, 1)
+  const again = await confirm()
+  assert.equal(again.body.action, undefined)
+  assert.equal(again.body.actionResultToken, undefined)
+})
+
+test('no match remains distinct from a track already playing when the client history is absent', async () => {
+  const threadId = crypto.randomUUID()
+  const threads = createThreadHistory()
+  const currentTrack = { uri: 'spotify:track:old', title: '旧歌', artist: '歌手' }
+  let system
+  const productAgent = createMoriAgent(async ({ messages }) => {
+    system = messages[0].content
+    return { content: '没有匹配到。', toolCalls: [] }
+  }, { musicSearchMode: 'library', logSource: 'test' })
+  const route = createAgentRoutes({ threads, productAgent })
+  const { body: plan } = await call(route, '/agent/run', { threadId, userMessage: '播放《目标歌曲》', currentTrack })
+  const reported = await call(route, '/agent/action-result', {
+    actionId: plan.action.actionId, actionResultToken: plan.actionResultToken, runId: plan.meta.runId, exchangeId: plan.exchangeId,
+    lifecycle: 'SETTLED', resultVersion: 1, settledAt: Date.now(), outcome: 'NO_MATCH', selectedTrack: null,
+    observedPlayback: { isPlaying: true, track: currentTrack, observedAt: Date.now() }, finalResponse: '这次没找到。',
+  })
+  assert.equal(reported.status, 200)
+  const snapshot = await threads.read(JSON.stringify([null, threadId]))
+  const action = snapshot.history.at(-1).musicAction
+  assert.equal(action.selectedTrack, null)
+  assert.equal(action.observedPlayback.track.uri, currentTrack.uri)
+  assert.equal(action.outcome, 'NO_MATCH')
+  assert.equal(action.query, '目标歌曲')
+  await call(route, '/agent/run', { threadId, userMessage: '找到没有？', currentTrack: null })
+  assert.match(system, /业务结果=NO_MATCH/u)
+  assert.doesNotMatch(system, /选中=.*旧歌/u)
 })
 
 async function call(route, url, body) {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { validateMusicActionPolicy, rejectedMusicActionResponse } from '../../../src/mori-agent/agent/policy/action-policy.mjs'
+import { musicQueryFromLegacy } from '../../../src/mori-agent/music/catalog/music-request.mjs'
 
 const state = { userMessage: '换到刚才那首', currentTrack: { uri: 'spotify:track:a' }, playbackState: { status: 'playing', availability: 'ready', currentTrack: { uri: 'spotify:track:a' } } }
 const control = (command, authorizationQuote = state.userMessage) => ({ name: 'playback_control', arguments: { command, authorizationQuote } })
@@ -47,6 +48,15 @@ test('accepted proposal must still exist and preserves its original query', () =
   const result = validateMusicActionPolicy(call, { ...input, conversationState: { pendingProposal: { type: 'RECOMMEND', status: 'AWAITING_CONFIRMATION', query: '轻快' } } })
   assert.equal(result.status, 'AUTHORIZED')
   assert.equal(result.parameters.query, '轻快')
+})
+test('accepted proposal keeps its actual catalog target even if a legacy call supplies another structured query', () => {
+  const pendingProposal = { type: 'RECOMMEND', status: 'AWAITING_CONFIRMATION', query: '原提议', conditions: { target: { artist: '原歌手' } } }
+  const result = validateMusicActionPolicy(recommendation({
+    authorizationSource: 'ACCEPTED_PROPOSAL', authorizationQuote: '行',
+    musicQuery: musicQueryFromLegacy({ target: { artist: '新歌手' } }),
+  }), { ...state, userMessage: '行', conversationState: { pendingProposal } })
+  assert.equal(result.parameters.query, '原提议')
+  assert.equal(result.parameters.musicQuery.entity.artist, '原歌手')
 })
 test('search requires a non-empty target and cannot accept a recommendation proposal', () => {
   const call = { name: 'search_music', arguments: { query: '', authorizationQuote: state.userMessage, excludeCurrentTrack: false } }

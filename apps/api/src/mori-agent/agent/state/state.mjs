@@ -61,7 +61,8 @@ function conversationItem(value) {
 }
 function memoryItem(value, index) { object(value, `fakeMemory[${index}]`); return { id: value.id ? String(value.id) : `memory-${index + 1}`, content: text(value.content, `fakeMemory[${index}].content`), ...(value.context ? { context: String(value.context) } : {}) } }
 
-function normalizeMusicAction(value) {
+// Extension 历史与服务端回写共用白名单，禁止把派发凭据、工具入参全集写进工作记忆。
+export function normalizeMusicAction(value) {
   if (!value || !['music_request','playback_control'].includes(value.type) || !['SUCCESS','NO_MATCH','EXECUTION_FAILED','TIMEOUT','CANCELLED'].includes(value.outcome)) return null
   let task
   let musicQuery

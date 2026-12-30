@@ -78,7 +78,8 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
   let target, conditions, task, musicQuery
   const signals = call.name === 'recommend_music' ? recommendationSignals(state) : { excluded: [], preferred: [] }
   try {
-    task = normalizeMusicTask(args.task)
+    // Extension 优先执行结构化查询。接受提议时文本、范围与目录目标必须来自同一份原提议。
+    task = source === 'ACCEPTED_PROPOSAL' ? null : normalizeMusicTask(args.task)
     target = call.name === 'search_music' ? normalizeTarget(args.target) : null
     conditions = call.name === 'recommend_music' ? normalizeConditions(source === 'ACCEPTED_PROPOSAL' ? state.conversationState.pendingProposal.conditions : args.conditions) : null
     if (call.name === 'recommend_music' && args.continueSelection) {
@@ -99,7 +100,7 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
       }
     }
     const exclusions = [...new Set([...((args.excludeCurrentTrack || args.continueSelection) && (playback?.currentTrack?.uri ?? state.currentTrack?.uri) ? [playback?.currentTrack?.uri ?? state.currentTrack?.uri] : []), ...signals.excluded])]
-    const requestedMusicQuery = normalizeMusicQuery(args.musicQuery)
+    const requestedMusicQuery = source === 'ACCEPTED_PROPOSAL' ? null : normalizeMusicQuery(args.musicQuery)
     musicQuery = args.continueSelection && musicQuery ? musicQuery : requestedMusicQuery ?? musicQuery ?? musicQueryFromLegacy({ target, conditions, task, excludeUris: exclusions, limit: 1 })
     // Runtime-owned feedback and current-track exclusions cannot be removed by model arguments.
     musicQuery = { ...musicQuery, exclusions: { uris: [...new Set([...musicQuery.exclusions.uris, ...exclusions])] } }

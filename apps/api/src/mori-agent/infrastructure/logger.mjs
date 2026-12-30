@@ -135,6 +135,7 @@ function describeStage(entry) {
     agent_state_after: () => `${identity}：本轮结束状态。${readable({ playback: playbackSummary(entry.playbackState), plannedAction: entry.plannedAction ?? null })}。`,
     agent_final_response: () => `${identity}：Agent 最终回复：${quoted(entry.response)}。`,
     agent_action_evidence_validated: () => `${identity}：动作证据来源校验通过（不代表再次判断用户意图）。${readable(eventData(entry))}。`,
+    agent_router_direct: () => `${identity}：命中快捷路径，跳过模型决策。${readable(eventData(entry))}。`,
     agent_action_authorized: () => `${identity}：动作策略校验通过（未执行）。${readable(eventData(entry))}。`,
     agent_action_authorization_rejected: () => `${identity}：动作未创建。${readable(eventData(entry))}。`,
     agent_unified_model_response: () => `${identity}：Unified 模型性能与输出规模。${readable(eventData(entry))}。`,

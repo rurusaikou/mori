@@ -27,6 +27,16 @@ test('only compact observations and the current proposal survive a save', async 
   assert.equal((await threads.read('t')).pendingProposal, null)
 })
 
+test('delayed action settlement cannot overwrite a newer proposal or reorder working history', async () => {
+  const threads = createThreadHistory()
+  const pending = { type: 'RECOMMEND', query: '爵士', status: 'AWAITING_CONFIRMATION' }
+  await threads.save('t', '换个方向', '听点爵士？', '2026-12-30T01:05:00.000Z', [], null, pending)
+  const newer = await threads.read('t')
+  await threads.save('t', '切歌', '切好了', '2026-12-30T01:04:00.000Z', [], null, null,
+    { actionId: 'old', type: 'playback_control', command: 'NEXT', outcome: 'SUCCESS' })
+  assert.deepEqual(await threads.read('t'), newer)
+})
+
 test('same saver restores bounded text without re-running an Agent', async () => {
   const saver = new MemorySaver()
   const threads = createThreadHistory(saver)

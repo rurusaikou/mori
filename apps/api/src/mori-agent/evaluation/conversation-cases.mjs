@@ -170,6 +170,18 @@ export const UNIFIED_CONVERSATION_CASES = [
     expectedAction: { type: 'music_request', intent: 'RECOMMEND', queryIncludes: ['轻快'] }, responseMode: 'planned',
   }),
   defineCase({
+    id: 'replace-restored-music-proposal', category: 'pending_proposal', source: 'replay_2026-12-30',
+    description: 'A new named request replaces the suggestion and must not replay its selection.',
+    input: restoredProposalInput('我改主意了，播放徐佳莹的《言不由衷》'),
+    expectedDecisionType: 'SEARCH', expectedAction: { type: 'music_request', intent: 'SEARCH', targetArtist: '徐佳莹', queryIncludes: ['言不由衷'] }, responseMode: 'planned',
+  }),
+  defineCase({
+    id: 'decline-restored-music-proposal', category: 'pending_proposal', source: 'replay_2026-12-30',
+    description: 'Resume chatting without acting on the suggestion or renewing it.',
+    input: restoredProposalInput('先不放了，咱们接着聊项目吧'),
+    expectedDecisionType: 'CHAT', expectedAction: null,
+  }),
+  defineCase({
     id: 'accept-pending-proposal', category: 'pending_proposal', source: 'historical_badcase', description: 'Short acceptance executes only the immediately pending proposal.',
     input: { ...playing(), userMessage: '行', conversationHistory: [
       { role: 'user', content: '明天要上班，心情一般' }, { role: 'assistant', content: '要不要听点轻快的歌？' },

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { json, readRequestJson } from '../http.mjs'
 import { capabilityStage } from '../mori-agent/infrastructure/logger.mjs'
 import { classifyActionResult, validateActionResult } from './action-result-contract.mjs'
+import { normalizeMusicAction } from '../mori-agent/agent/state/state.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
 const contentTypes = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' }
@@ -64,6 +65,7 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     const key = threadId && memory.threads ? JSON.stringify([memory.memoryUserId ?? null, threadId]) : null
     let summary = ''
     let seed = []
+    let proposalVersion
     if (key) {
       const snapshot = await memory.threads.read(key).catch(() => null)
       if (snapshot?.history.length) {
@@ -71,12 +73,17 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
         const recent = snapshot.history.slice(-12)
         input.conversationHistory = recent.map((turn, index) => {
           const local = input.conversationHistory?.at?.(index - recent.length)
-          return local?.role === turn.role && local.content === turn.content ? local : turn
+          if (local?.role !== turn.role || local.content !== turn.content) return turn
+          // 客户端补充讨论焦点。已验收的终态优先于刷新前的本地快照。
+          return turn.musicAction ? { ...local, musicAction: turn.musicAction } : local
         })
         summary = snapshot.summary
-        // 仅在客户端完全缺少会话状态时恢复提议。明确的 null 表示已取消或消费。
+        proposalVersion = snapshot.proposalVersion
+        // 缺失时恢复服务端提议。明确取消优先，刷新前的旧客户端状态也不能复活已消费提议。
         if (input.conversationState === undefined && snapshot.pendingProposal) {
           input.conversationState = { pendingProposal: snapshot.pendingProposal }
+        } else if (input.conversationState?.pendingProposal && snapshot.pendingProposal === null) {
+          input.conversationState = { ...input.conversationState, pendingProposal: null }
         }
       } else if (Array.isArray(input.conversationHistory)) seed = input.conversationHistory
     }
@@ -109,6 +116,13 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     } : requestLogRun
     // 未回写的客户端动作会自然过期。每次签发新 Token 前顺手清理，避免只有客户端主动
     // 调用 action-result 时才回收，从而让长期运行的 API 进程积累失效记录。
+    if (result.success && result.action && proposalVersion && !abortController?.signal.aborted) {
+      const consumed = await memory.threads.consumeProposal(key, proposalVersion)
+      if (!consumed) {
+        capabilityStage(correlatedLogRun, 'agent_action_cancelled', { actionId: result.action.actionId, reason: 'proposal_version_changed' })
+        throw Object.assign(new Error('这条听歌建议已经处理过了。'), { statusCode: 409 })
+      }
+    }
     if (result.success && result.action && memory.pendingActionResults) pruneExpiredActionResults(memory.pendingActionResults)
     const actionResultToken = result.success && result.action && memory.pendingActionResults && !abortController?.signal.aborted ? randomUUID() : null
     const action = actionResultToken ? dispatchedAction(result.action) : result.action
@@ -255,9 +269,19 @@ async function storeActionResult(request, response, memory) {
     if (input.outcome === 'SUCCESS' && input.observedPlayback?.isPlaying && observedTrack) {
       void memory.musicKnowledgeLookup?.prefetchBackground?.(observedTrack)
     }
-    // 只记客户端终态。重复回写已在上游被幂等校验拦截。
-    if (pending.key) void memory.threads.save(pending.key, pending.input.userMessage, input.finalResponse.trim(), pending.createdAt, pending.seed, input.observedPlayback)
-      .catch(() => capabilityStage(routeLogRun, 'agent_history_write_failed', { exchangeId: input.exchangeId }))
+    if (pending.key) {
+      // 请求身份与选歌条件来自 token 绑定的计划。只有通过终态校验的客户端观察能说明实际结果。
+      const musicAction = normalizeMusicAction({
+        ...pending.action, outcome: input.outcome, errorCode: input.errorCode,
+        lifecycle: input.outcome === 'TIMEOUT' ? 'TIMED_OUT' : input.outcome === 'CANCELLED' ? 'CANCELLED' : 'SETTLED',
+        selectedTrack: input.selectedTrack, observedPlayback: input.observedPlayback,
+        recommendationEvidence: input.recommendationEvidence, queryResult: input.queryResult,
+        userVisibleReason: input.finalResponse,
+      })
+      void memory.threads.save(pending.key, pending.input.userMessage, input.finalResponse.trim(), pending.createdAt,
+        pending.seed, input.observedPlayback, null, musicAction)
+        .catch(() => capabilityStage(routeLogRun, 'agent_history_write_failed', { exchangeId: input.exchangeId }))
+    }
     pending.resultSignature = disposition.signature
     pending.settledAt = Date.now()
     json(request, response, 200, { success: true })

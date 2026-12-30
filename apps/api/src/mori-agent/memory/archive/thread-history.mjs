@@ -21,17 +21,36 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
     .compile({ checkpointer })
   const writes = new Map()
   const config = key => ({ configurable: { thread_id: key }, durability: 'sync' })
+  // 对同一 thread 的提议消费与终态追加排队，防止从同一份旧快照各写一次。
+  async function enqueue(key, update) {
+    const next = (writes.get(key) ?? Promise.resolve()).catch(() => {}).then(update)
+    writes.set(key, next)
+    try { return await next } finally { if (writes.get(key) === next) writes.delete(key) }
+  }
   return {
     async read(key) {
       await writes.get(key)
-      const { history, lastPlayback, pendingProposal } = (await graph.getState(config(key))).values
-      return history && { ...history, lastPlayback, pendingProposal }
+      const snapshot = await graph.getState(config(key))
+      const { history, lastPlayback, pendingProposal } = snapshot.values
+      return history && { ...history, lastPlayback, pendingProposal,
+        ...(pendingProposal ? { proposalVersion: snapshot.config.configurable.checkpoint_id } : {}) }
     },
-    async save(key, user, reply, at, seed = [], playback = null, pendingProposal = null) {
-      // 同一进程内按完成顺序串行提交，避免两次追加从同一个旧快照分叉。
-      const next = (writes.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    consumeProposal(key, version) {
+      return enqueue(key, async () => {
+        const current = await graph.getState(config(key))
+        if (!current.values.pendingProposal || current.config.configurable.checkpoint_id !== version) return false
+        // 先消费提议，避免等待播放器回写时被再次确认。此处绝不写入计划文案。
+        await graph.invoke({ pendingProposal: null }, config(key))
+        return true
+      })
+    },
+    save(key, user, reply, at, seed = [], playback = null, pendingProposal = null, musicAction = null) {
+      return enqueue(key, async () => {
         // 初次迁移只接收历史文本，不允许客户端把动作、身份或回调写进快照。
-        const initial = seed.length && !(await graph.getState(config(key))).values.history
+        const previous = seed.length || musicAction ? (await graph.getState(config(key))).values.history : null
+        // 离线补报只归档。较老的动作不能挤到新对话末尾或撤销更新的待确认提议。
+        if (musicAction && previous?.history.findLast(turn => turn.role === 'user')?.at > at) return
+        const initial = seed.length && !previous
           ? seed.slice(-12).map(({ role, content }) => ({ role, content, at: null })) : []
         // 旧观察只用于解释当时的发言，不能替代下一轮的实时播放器状态。
         const track = playback?.currentTrack ?? playback?.track
@@ -42,13 +61,11 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
         await graph.invoke({ lastPlayback, pendingProposal, history: [
           ...initial,
           { role: 'user', content: user, at },
-          { role: 'assistant', content: reply, at: new Date().toISOString() },
+          { role: 'assistant', content: reply, at: new Date().toISOString(), ...(musicAction ? { musicAction } : {}) },
         ] }, config(key))
         // 归档层保存原文，工作记忆不需要保留每个中间 checkpoint。
         await checkpointer.prune?.([key], { strategy: 'keep_latest' })
       })
-      writes.set(key, next)
-      try { await next } finally { if (writes.get(key) === next) writes.delete(key) }
     },
   }
 }

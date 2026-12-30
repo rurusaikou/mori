@@ -3,6 +3,7 @@ import test from 'node:test'
 import { routeByRules } from '../../../src/mori-agent/agent/runtime/router-rules.mjs'
 import { createMoriAgent } from '../../../src/mori-agent/agent/runtime/index.mjs'
 import { adaptPlayMusic } from '../../../src/mori-agent/agent/tools/contracts.mjs'
+import { recentCapabilityLogs } from '../../../src/mori-agent/infrastructure/logger.mjs'
 
 const track = { uri: 'spotify:track:current', title: '当前歌曲', artist: '歌手' }
 const withTrack = { currentTrack: track, playbackState: { status: 'playing', currentTrack: track } }
@@ -19,6 +20,87 @@ test('router: playback control exact phrases', () => {
 
 test('router: control without current track falls back to companion', () => {
   assert.equal(routeByRules({ userMessage: '暂停' }), null)
+})
+
+test('emphasis preserves only existing shortcuts and keeps the original evidence', async () => {
+  for (const text of ['不想听了！！', '暂停!!', '暂停！!！']) {
+    assert.equal(routeByRules({ ...withTrack, userMessage: text })?.action.command, 'PAUSE')
+  }
+  for (const text of ['不想听了！！', '不要暂停！！', '你可以暂停吗！！', '不想听这首了！！', '暂停！？！']) {
+    assert.equal(routeByRules({ ...(text === '不想听了！！' ? {} : withTrack), userMessage: text }), null)
+  }
+  assert.equal(routeByRules({ userMessage: '播放《好！！》' }).action.query, '好！！')
+  const result = await shortcutAgent().execute({ ...withTrack, userMessage: '不想听了！！' })
+  assert.equal(result.action?.command, 'PAUSE')
+  const entries = recentCapabilityLogs().filter(e => e.runId === result.meta.runId)
+  assert.equal(entries.find(e => e.stage === 'agent_action_authorized')?.authorizationQuote, '不想听了！！')
+})
+
+function shortcutAgent(options = {}) {
+  return createMoriAgent(async () => { throw new Error('unexpected model call') },
+    { musicSearchMode: 'library', logSource: 'test', ...options })
+}
+
+const pending = { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION', conditions: { target: { artist: '歌手' } } }
+
+test('shortcuts share policy rejection and consume the adjacent proposal without a plan', async () => {
+  for (const userMessage of ['行', '暂停', '播放《晴天》']) {
+    const events = []
+    const result = await shortcutAgent().execute({ ...withTrack, playbackState: { ...withTrack.playbackState, availability: 'needs-auth' },
+      userMessage, conversationState: { pendingProposal: pending } }, { onStreamEvent: e => events.push(e) })
+    assert.equal(result.success, true, result.error)
+    assert.equal(result.action, undefined)
+    assert.equal(result.meta.modelCalls, 0)
+    assert.equal(result.conversationContext.conversationState.pendingProposal, null)
+    assert.equal(result.conversationContext.conversationState.lastActionResult.errorCode, 'PLAYBACK_UNAVAILABLE')
+    assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), result.finalResponse)
+  }
+  const expired = await shortcutAgent().execute({ userMessage: '行', conversationState: { pendingProposal: { ...pending, status: 'EXPIRED' } } })
+  assert.equal(expired.action, undefined)
+  assert.equal(expired.conversationContext.conversationState.lastActionResult.errorCode, 'PROPOSAL_EXPIRED')
+  const disabled = await shortcutAgent({ musicSearchMode: 'none' }).execute({ userMessage: '播放《晴天》' })
+  assert.equal(disabled.action, undefined)
+  assert.equal(disabled.conversationContext.conversationState.lastActionResult.errorCode, 'TOOL_DISABLED')
+})
+
+test('short and model acceptance keep identical proposal constraints, exclusions and active selection', async () => {
+  const conversationState = { pendingProposal: pending, musicFeedback: [
+    { track, stance: 'DISLIKE', scope: 'SESSION', evidence: '这首不喜欢', recordedAt: 1000 },
+  ] }
+  const fast = await shortcutAgent().execute({ ...withTrack, userMessage: '行', conversationState })
+  const normal = await createMoriAgent(async () => ({
+    content: '', model: 'test', toolCalls: [{ name: 'play_music', arguments: { acceptProposal: true } }],
+  }), { musicSearchMode: 'library', logSource: 'test' }).execute({ ...withTrack, userMessage: '行啊 你试试', conversationState })
+  assert.equal(fast.action?.query, '轻快')
+  assert.equal(fast.action.musicQuery?.entity.artist, '歌手')
+  assert.deepEqual(fast.action.musicQuery.exclusions.uris, [track.uri])
+  assert.deepEqual(fast.action.excludeUris, [track.uri])
+  assert.deepEqual(fast.conversationContext.conversationState.activeMusicRequest, normal.conversationContext.conversationState.activeMusicRequest)
+  assert.deepEqual({ ...fast.action, actionId: null }, { ...normal.action, actionId: null })
+})
+
+test('new shortcut search carries title and artist and expires a different pending proposal', async () => {
+  const search = await shortcutAgent().execute({ userMessage: '播放徐佳莹的《言不由衷》', conversationState: { pendingProposal: pending } })
+  assert.equal(search.action?.musicQuery?.entity?.title, '言不由衷')
+  assert.equal(search.action.musicQuery.entity.artist, '徐佳莹')
+  assert.equal(search.conversationContext.conversationState.pendingProposal, null)
+  assert.equal(search.meta.modelCalls, 0)
+  assert.ok(search.action.actionId)
+})
+
+test('confirmed dislikes reach catalog filtering and result validation on both routes', async () => {
+  const memoryRepository = { available: true, retrieveRelevant: async () => [
+    { id: 'confirmed', kind: 'preference', status: 'confirmed', tags: ['dimension:track', 'dislike'], track },
+    { id: 'candidate', kind: 'preference', status: 'candidate', tags: ['dimension:track', 'dislike'], track: { ...track, uri: 'other' } },
+  ] }
+  const agent = createMoriAgent(async () => ({
+    content: '', model: 'test', toolCalls: [{ name: 'play_music', arguments: { acceptProposal: true } }],
+  }), { memoryRepository, memoryUserId: 'test', musicSearchMode: 'library', logSource: 'test' })
+  for (const userMessage of ['行', '行啊 你试试']) {
+    const result = await agent.execute({ ...withTrack, userMessage, conversationState: { pendingProposal: pending } })
+    assert.deepEqual(result.action?.excludeUris, [track.uri])
+    assert.deepEqual(result.action.musicQuery.exclusions.uris, result.action.excludeUris)
+  }
 })
 
 test('router: explicit search with title or artist', () => {

@@ -63,7 +63,7 @@ function compileMoriGraph() {
     .addNode('tool', delegate('tool'))
     .addNode('final_response', delegate('finalResponse'))
     .addEdge(START, 'router')
-    .addConditionalEdges('router', (state) => state.routerDone ? END : 'prepare_context', ['prepare_context', END])
+    .addConditionalEdges('router', (state) => state.routerDone ? routeAfterAgent(state) : 'prepare_context', ['prepare_context', 'tool', END])
     .addEdge('prepare_context', 'agent')
     .addConditionalEdges('agent', routeAfterAgent, ['tool', END])
     .addConditionalEdges('tool', routeAfterTool, ['final_response', END])
@@ -141,31 +141,71 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
   // lines such as context_ready/context and model_response/agent_response.
   const traceStep = (state, type, data) => agentStep(state.runId, type, data)
 
+  function logInput(agentState) {
+    capabilityStage(logRun, 'agent_flow_input', {
+      userMessage: agentState.userMessage,
+      playbackState: agentState.playbackState,
+      currentTrack: agentState.currentTrack,
+      historyCount: agentState.conversationHistory.length,
+      hasPendingProposal: Boolean(agentState.conversationState.pendingProposal),
+    })
+  }
+
+  function logDecision(response, agentState, source) {
+    const view = describeUnifiedDecision(response, agentState)
+    capabilityStage(logRun, 'agent_flow_intent', view.intent)
+    capabilityStage(logRun, 'agent_flow_analysis', { ...view.analysis, decisionSource: source,
+      modelReturnedText: source === 'MODEL' && Boolean(response.content.trim()) })
+    capabilityStage(logRun, 'agent_flow_decision', { ...view.decision, decisionSource: source })
+  }
+
+  function availableTools(agentState, context) {
+    const tools = createRuntimeTools(agentState, { ...options, trackInsightMode: 'evidence' }, musicSearchMode, context)
+    if (agentState.playbackState.status === 'none' || !agentState.currentTrack) delete tools.playback_control
+    return tools
+  }
+
   return {
     async router(state) {
       const routed = routeByRules(state.input)
-      if (!routed) return { routerDone: false }
+      // Mock 搜索生成的是候选数据，需要正常的上下文和收尾模型，不能下发播放计划。
+      if (!routed || (routed.kind === 'explicit_search' && musicSearchMode === 'mock')) return { routerDone: false }
       const agentState = createAgentState(state.input)
-      const conversationState = routed.clearProposal
-        ? { ...agentState.conversationState, pendingProposal: null }
-        : agentState.conversationState
-      capabilityStage(logRun, 'agent_router_direct', { kind: routed.kind, actionType: routed.action?.type ?? 'direct_response' })
-      if (!routed.action) onStreamEvent?.({ type: 'delta', text: routed.finalResponse })
-      else onStreamEvent?.({ type: 'tool_start', name: routed.kind })
+      const { action, kind } = routed
+      logRun.model = 'router-rules'
+      logRun.modelCalls = 0
+      logInput(agentState)
+      capabilityStage(logRun, 'agent_router_direct', { kind, actionType: action?.type ?? 'direct_response' })
+      const targetTrack = agentState.conversationFocus ?? agentState.currentTrack
+      const context = {
+        targetTrack,
+        trackResolution: { source: 'ROUTER', confidence: targetTrack ? 1 : 0, resolved: Boolean(targetTrack), referenceType: null },
+        playbackState: agentState.playbackState,
+        conversationState: { ...agentState.conversationState, pendingProposal: null },
+        relevantMemory: kind === 'proposal_accept' ? await prepareRelevantMemory(agentState, options)
+          : { query: '', matches: [], source: 'ROUTER' },
+      }
+      // 保留输入中的提议供 Policy 校验。输出立即消费这次确认机会，后续回合不可重放。
+      // 快捷路径仅跳过模型，和正常决策共用 tool 节点、Action ID、拒绝处理及结果日志。
+      const toolCalls = []
+      if (action) {
+        safeTools = availableTools(agentState, context)
+        const call = kind === 'playback_control'
+          ? { name: 'playback_control', arguments: { command: action.command } }
+          : kind === 'proposal_accept'
+            ? { name: 'recommend_music', arguments: { query: agentState.conversationState.pendingProposal?.query ?? '', excludeCurrentTrack: false, authorizationSource: 'ACCEPTED_PROPOSAL' } }
+            : { name: 'search_music', arguments: { query: action.query, target: action.target, excludeCurrentTrack: false } }
+        toolCalls.push({ id: randomUUID(), ...call })
+      } else {
+        onStreamEvent?.({ type: 'delta', text: routed.finalResponse })
+      }
+      const firstResponse = decisionResponse({ content: routed.finalResponse ?? '', toolCalls })
+      logDecision(firstResponse, agentState, 'ROUTER')
+      if (!action) capabilityStage(logRun, 'agent_flow_result', { status: 'DIRECT_RESPONSE', response: routed.finalResponse })
       return {
-        routerDone: true,
-        action: routed.action ? { ...routed.action, actionId: randomUUID() } : null,
-        finalResponse: routed.finalResponse,
-        model: 'router-rules',
-        tokenUsage: null,
-        context: {
-          targetTrack: agentState.conversationFocus ?? agentState.currentTrack,
-          trackResolution: { source: 'ROUTER', confidence: 1, resolved: true, referenceType: null },
-          playbackState: agentState.playbackState,
-          conversationState,
-          relevantMemory: { query: '', matches: [], source: 'ROUTER' },
-        },
-        trace: [traceStep(state, 'ROUTER_DIRECT', { kind: routed.kind })],
+        routerDone: true, agentState, firstResponse, context, messages: [],
+        finalResponse: routed.finalResponse ?? null, model: logRun.model, tokenUsage: null,
+        trace: [traceStep(state, 'ROUTER_DIRECT', { kind })],
       }
     },
 
@@ -190,20 +230,11 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
         conversationState: agentState.conversationState,
         relevantMemory,
       }
-      capabilityStage(logRun, 'agent_flow_input', {
-        userMessage: agentState.userMessage,
-        playbackState: agentState.playbackState,
-        currentTrack: agentState.currentTrack,
-        historyCount: agentState.conversationHistory.length,
-        hasPendingProposal: Boolean(agentState.conversationState.pendingProposal),
-      })
+      logInput(agentState)
       // 正式主链只消费已经取得的歌曲 Evidence；不能在 Context 阶段隐式触发
       // 额外 Song Understanding LLM。legacy 模式只留给隔离测试/显式调用。
-      const runtimeTools = createRuntimeTools(agentState, { ...options, trackInsightMode: 'evidence' }, musicSearchMode, context)
-      const hasCurrentTrack = agentState.playbackState.status !== 'none'
-        && Boolean(agentState.playbackState.currentTrack ?? agentState.currentTrack)
-      const tools = Object.values(runtimeTools).filter((tool) => tool.name !== 'playback_control' || hasCurrentTrack)
-      safeTools = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+      safeTools = availableTools(agentState, context)
+      const tools = Object.values(safeTools)
       const toolDefinitions = tools.filter(tool => musicToolSchemaMode !== 'flat' || !['search_music','recommend_music'].includes(tool.name)).map((tool) => ({
         name: tool.name,
         description: tool.description,
@@ -381,10 +412,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         capabilityObservation(logRun, 'DEBUG', 'agent_tool_arguments_adapted', { original, adapted })
         firstResponse = { ...firstResponse, toolCalls: [{ ...original, ...adapted }] }
       }
-      const decisionView = describeUnifiedDecision(firstResponse, state.agentState)
-      capabilityStage(logRun, 'agent_flow_intent', decisionView.intent)
-      capabilityStage(logRun, 'agent_flow_analysis', decisionView.analysis)
-      capabilityStage(logRun, 'agent_flow_decision', decisionView.decision)
+      logDecision(firstResponse, state.agentState, 'MODEL')
       const previousAssistant = state.agentState.conversationHistory.findLast((message) => message.role === 'assistant')?.content ?? null
       const postprocessingStartedAt = Date.now()
       const correction = Boolean(previousAssistant && isMusicFactCorrection(state.agentState.userMessage))
@@ -581,7 +609,14 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
                 const dislikes = trackFacts.filter((v) => v.tags.includes('dislike')).map((v) => v.track.uri)
                 const likes = trackFacts.filter((v) => v.tags.includes('preference')).map((v) => v.track.uri)
                 const explicit = new Set((state.agentState.conversationState.musicFeedback ?? []).map((v) => v.track.uri))
-                args = { ...args, excludeUris: [...new Set([...args.excludeUris, ...dislikes.filter((uri) => !explicit.has(uri))])], preferredUris: [...new Set([...(args.preferredUris ?? []), ...likes.filter((uri) => !explicit.has(uri))])] }
+                // Extension 按 musicQuery 过滤，结果验收使用 excludeUris。两处必须包含同一批排除项。
+                const excludeUris = [...new Set([...args.excludeUris, ...dislikes.filter(uri => !explicit.has(uri))])]
+                args = {
+                  ...args, excludeUris,
+                  musicQuery: { ...args.musicQuery, exclusions: { uris: excludeUris } },
+                  preferredUris: [...new Set([...(args.preferredUris ?? []), ...likes.filter(uri => !explicit.has(uri))])]
+                    .filter(uri => !excludeUris.includes(uri)),
+                }
                 // Changing tracks is navigation, not evidence of dislike or a SKIP preference.
                 // Persist feedback only for an explicit record_music_feedback decision.
               }
@@ -905,7 +940,6 @@ function describeUnifiedDecision(response, agentState) {
     selectedTool: call?.name ?? null,
     authorizationQuote: quote ?? null,
     authorizationQuoteInLatestMessage: typeof quote === 'string' ? agentState.userMessage.includes(quote.trim()) : null,
-    modelReturnedText: Boolean(response.content.trim()),
     toolCallCount: response.toolCalls.length,
   }
   const decision = call
