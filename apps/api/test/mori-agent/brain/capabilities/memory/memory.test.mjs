@@ -21,12 +21,16 @@ test('allows correction only when supersedesId comes from retrieved existing fac
   const input = { userMessage: '其实我不喜欢强烈电子音', existingFacts: [{ id: 'old', content: '喜欢强烈电子音' }] }
   const result = await run({ facts: [fact({ category: 'dislike', content: '用户不喜欢强烈电子音', evidence: '我不喜欢强烈电子音', supersedesId: 'old' })], moments: [] }, input)
   assert.equal(result.data.facts[0].supersedesId, 'old')
-  assert.equal((await run({ facts: [fact({ supersedesId: 'invented' })], moments: [] }, { userMessage: '我一直喜欢克制的编曲', existingFacts: [] })).success, false)
+  // M4：supersedesId 无法解析单条拒绝，不再整轮失败连带其他候选。
+  const rejected = await run({ facts: [fact({ supersedesId: 'invented' })], moments: [] }, { userMessage: '我一直喜欢克制的编曲', existingFacts: [] })
+  assert.equal(rejected.success, true)
+  assert.equal(rejected.data.facts.length, 0)
+  assert.equal(rejected.data.validationDecisions[0].reason, 'supersedes_unresolved')
 })
 
 test('playback command and temporary state produce no memory', async () => {
-  assert.deepEqual((await run({ facts: [], moments: [] }, { userMessage: '下一首。' })).data, { facts: [], moments: [] })
-  assert.deepEqual((await run({ facts: [], moments: [] }, { userMessage: '今天好累。' })).data, { facts: [], moments: [] })
+  assert.deepEqual((await run({ facts: [], moments: [] }, { userMessage: '下一首。' })).data, { facts: [], moments: [], validationDecisions: [] })
+  assert.deepEqual((await run({ facts: [], moments: [] }, { userMessage: '今天好累。' })).data, { facts: [], moments: [], validationDecisions: [] })
 })
 
 test('rejects unsupported or non-verbatim evidence', async () => {

@@ -2,6 +2,31 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createPostTurnMemoryProcessor } from '../../../../src/mori-agent/memory/lifecycle/post-turn-processor.mjs'
 
+test('确认偏好只可取代同场景记录，包括模型指定旧 ID 和显式歌曲反馈', async () => {
+  const track = { uri: 'spotify:track:a', title: 'A', artist: '歌手' }
+  const old = (id, scope) => ({ id, status: 'confirmed', track, content: '喜欢这首',
+    tags: ['preference', 'dimension:track', 'attribute:' + track.uri, ...(scope ? ['scene:' + scope] : [])] })
+  const existing = [old('night', 'night'), old('global', null), old('morning', 'morning')]
+  const written = []
+  const repository = {
+    available: true, listActiveMusicFacts: async () => existing, refreshTasteProfile: async () => [],
+    upsertMusicFact: async fact => { written.push(fact); return { id: 'new' } },
+  }
+  const content = '我不喜欢这首歌'
+  const payload = { input: { userMessage: content, currentTrack: track }, userMessage: { id: 'u' }, assistantMessage: { id: 'a' } }
+  const fact = { category: 'dislike', dimension: 'track', attribute: track.uri, content, evidence: content }
+  for (const scene of ['commute', 'morning', null]) {
+    const processor = createPostTurnMemoryProcessor({ repository, userId: 'user', extractor: async () => ({
+      success: true, data: { facts: [{ ...fact, scene, supersedesId: scene === 'morning' ? 'night' : null }], moments: [] },
+    }) })
+    await processor.process(payload)
+  }
+  await createPostTurnMemoryProcessor({ repository, userId: 'user' }).process({
+    ...payload, feedback: { scope: 'LONG_TERM', stance: 'DISLIKE', track, evidence: content },
+  })
+  assert.deepEqual(written.map(item => item.supersedesId), [null, 'morning', 'global', 'global'])
+})
+
 test('runs retrieval, Fact/Moment storage and taste refresh after a completed exchange', async () => {
   const calls = []
   const repository = {
@@ -12,8 +37,9 @@ test('runs retrieval, Fact/Moment storage and taste refresh after a completed ex
     refreshTasteProfile: async () => { calls.push(['profile']); return [{ dimension: 'arrangement' }] },
   }
   let extractorInput
+  const logs = []
   const processor = createPostTurnMemoryProcessor({
-    userId: 'u1', repository,
+    userId: 'u1', repository, logInfo: (category, event, data) => logs.push([category, event, data]),
     extractor: async (input) => {
       extractorInput = input
       return { success: true, data: {
@@ -32,7 +58,20 @@ test('runs retrieval, Fact/Moment storage and taste refresh after a completed ex
   assert.equal(calls[0][1].supersedesId, 'old')
   assert.deepEqual(calls[1][1].sourceMessageIds, ['user-message', 'assistant-message'])
   assert.equal(calls[1][1].confirmed, false)
-  assert.deepEqual(result, { processed: true, factCount: 1, momentCount: 1, tasteDimensionCount: 1 })
+  assert.equal(result.processed, true)
+  assert.equal(result.factCount, 1)
+  assert.equal(result.momentCount, 1)
+  assert.equal(result.tasteDimensionCount, 1)
+  assert.equal(result.gateDecision, 'PASS')
+  assert.equal(result.gateReason, 'statement_or_unknown')
+  assert.deepEqual(result.candidateRecords, [
+    { id: 'new', category: 'dislike', status: 'candidate', deduplicated: null, dedupDecision: null, evidenceMessageIds: ['user-message'] },
+    { id: 'moment', category: 'moment', status: 'candidate', deduplicated: null, dedupDecision: null, evidenceMessageIds: ['user-message', 'assistant-message'] },
+  ])
+  assert.equal(calls[0][1].exchangeId, 'exchange')
+  const completed = logs.find(([, event]) => event === 'post_turn_processing_completed')
+  assert.equal(completed[2].gateDecision, 'PASS')
+  assert.equal(completed[2].candidateRecords.length, 2)
 })
 
 test('isolates extraction failure from the completed conversation', async () => {

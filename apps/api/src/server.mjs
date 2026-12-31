@@ -29,8 +29,11 @@ import { createMusicKnowledgeProviders, musicKnowledgeProviderAvailability } fro
 import { createMusicKnowledgeLookup } from './mori-agent/music/knowledge/music-knowledge-lookup.mjs'
 import { createTrackInsightRepository } from './mori-agent/music/knowledge/insight-repository.mjs'
 import { createPostTurnMemoryProcessor } from './mori-agent/memory/lifecycle/post-turn-processor.mjs'
-import { createMemoryConsolidation } from './mori-agent/memory/lifecycle/consolidation.mjs'
+import { createMemoryConsolidation, resolveCandidateTtlDays } from './mori-agent/memory/lifecycle/consolidation.mjs'
 import { createThreadHistory } from './mori-agent/memory/archive/thread-history.mjs'
+import { createDurablePostTurnProcessor, createMemoryJobRunner, memoryJobsEnabled, postTurnJobHandler } from './mori-agent/memory/lifecycle/memory-jobs.mjs'
+import { createMemoryMaintenance, memoryMaintenanceEnabled } from './mori-agent/memory/lifecycle/memory-maintenance.mjs'
+import { loadRecommendationContext } from './mori-agent/music/recommendation/recommendation-context.mjs'
 
 const port = Number(process.env.MORI_API_PORT || 3211)
 const dataDirectory = fileURLToPath(new URL('../data/', import.meta.url))
@@ -69,7 +72,7 @@ logInfo('memory', 'chain_status', {
   postTurnExtraction: Boolean(memoryRepository.available && memoryUserId),
 })
 const memoryCandidateCapability = createMemoryCapability(structuredLlm)
-const postTurnMemoryProcessor = createPostTurnMemoryProcessor({
+const directPostTurnProcessor = createPostTurnMemoryProcessor({
   extractor: (input) => memoryCandidateCapability.execute(input),
   repository: memoryRepository,
   userId: memoryUserId,
@@ -77,13 +80,61 @@ const postTurnMemoryProcessor = createPostTurnMemoryProcessor({
   logError,
 })
 const memoryConsolidation = createMemoryConsolidation({
-  candidateTtlDays: Number(process.env.MORI_MEMORY_CANDIDATE_TTL_DAYS),
+  candidateTtlDays: resolveCandidateTtlDays(),
   repository: memoryRepository, userId: memoryUserId,
   extractor: (input) => memoryCandidateCapability.execute(input), logInfo, logError,
 })
+// M7 Durable Memory Jobs：post-turn 抽取与巩固经持久化队列调度，
+// 启动恢复崩溃遗留任务；MORI_MEMORY_JOBS=off 回滚直通。
+// 用户确认/拒绝/修改/删除不经队列，routes 直达 repository 立即生效。
+// Phase 5 长期维护：candidate TTL 归档 + Taste/摘要/画像快照定期
+// 重算（指纹不变不写新版本），经 memory_jobs 调度不抢主链。
+const memoryMaintenance = createMemoryMaintenance({
+  repository: memoryRepository, userId: memoryUserId,
+  candidateTtlDays: resolveCandidateTtlDays(),
+  refreshProfileSnapshot: () => loadRecommendationContext({ repository: memoryRepository, userId: memoryUserId, featureStore }),
+  logInfo, logError,
+})
+const memoryJobRunner = createMemoryJobRunner({
+  repository: memoryRepository,
+  userId: memoryUserId,
+  handlers: {
+    post_turn_extraction: postTurnJobHandler(directPostTurnProcessor),
+    consolidation: () => memoryConsolidation.runOnce(),
+    memory_maintenance: () => memoryMaintenance.runOnce(),
+  },
+  batchSize: Number(process.env.MORI_MEMORY_JOB_BATCH_SIZE) || 1,
+  maxWaitMs: Number(process.env.MORI_MEMORY_JOB_MAX_WAIT_MS) || 60_000,
+  logInfo,
+  logError,
+})
+const postTurnMemoryProcessor = createDurablePostTurnProcessor({
+  processor: directPostTurnProcessor, runner: memoryJobRunner, enabled: memoryJobsEnabled(),
+})
+async function scheduleConsolidation() {
+  if (!memoryJobsEnabled()) return memoryConsolidation.runOnce()
+  const bucket = new Date().toISOString().slice(0, 13)
+  await memoryJobRunner.enqueue({ jobType: 'consolidation', sourceRefs: {}, idempotencyKey: `consolidation:${bucket}` })
+  return memoryJobRunner.maybeFlush('manual')
+}
+async function scheduleMaintenance() {
+  if (!memoryMaintenanceEnabled()) return { ran: false, reason: 'disabled' }
+  if (!memoryJobsEnabled()) return memoryMaintenance.runOnce()
+  const bucket = new Date().toISOString().slice(0, 13)
+  await memoryJobRunner.enqueue({ jobType: 'memory_maintenance', sourceRefs: {}, idempotencyKey: `memory_maintenance:${bucket}` })
+  return memoryJobRunner.maybeFlush('manual')
+}
 if (memoryRepository.available && memoryUserId) {
-  void memoryConsolidation.runOnce().catch(() => undefined)
-  setInterval(() => void memoryConsolidation.runOnce().catch(() => undefined), 6 * 60 * 60 * 1000).unref()
+  void (async () => {
+    if (memoryJobsEnabled()) {
+      await memoryJobRunner.recover().catch(() => undefined)
+      await memoryJobRunner.runDue().catch(() => undefined)
+    }
+    await scheduleConsolidation().catch(() => undefined)
+    await scheduleMaintenance().catch(() => undefined)
+  })()
+  setInterval(() => void scheduleConsolidation().catch(() => undefined), 6 * 60 * 60 * 1000).unref()
+  setInterval(() => void scheduleMaintenance().catch(() => undefined), 6 * 60 * 60 * 1000).unref()
 }
 const trackInsightRepository = createTrackInsightRepository()
 const songUnderstandingAgent = createSongUnderstandingAgent({
@@ -107,6 +158,7 @@ const handleAgentRequest = createAgentRoutes({
   memoryRepository,
   memoryUserId,
   postTurnMemoryProcessor,
+  featureStore,
 })
 const handleMemoryRequest = createMemoryRoutes({ repository: memoryRepository, userId: memoryUserId })
 

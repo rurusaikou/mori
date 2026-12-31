@@ -32,6 +32,8 @@ export type RuntimeRequest =
   | { type: 'MORI_GET_PENDING_MEMORIES' }
   | { type: 'MORI_CONFIRM_MEMORY'; id: string }
   | { type: 'MORI_DELETE_MEMORY'; id: string }
+  | { type: 'MORI_REJECT_MEMORY'; id: string }
+  | { type: 'MORI_UPDATE_MEMORY'; id: string; content: string }
   | { type: 'PLAYBACK_EVENT'; event: PlaybackHostEvent }
 
 export type TabMessage =

@@ -1,4 +1,5 @@
 import { Annotation, END, MemorySaver, START, StateGraph } from '@langchain/langgraph'
+import { normalizeSessionConstraints } from '../../agent/state/session-constraints.mjs'
 
 // 只给已完成的交流做 checkpoint。执行图含工具参数、回调和待执行动作，恢复它会重放副作用。
 function append(previous, turns) {
@@ -15,6 +16,7 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
     history: Annotation({ reducer: append, default: () => ({ history: [], summary: '' }) }),
     lastPlayback: Annotation(),
     pendingProposal: Annotation(),
+    sessionConstraints: Annotation(),
   })
   const graph = new StateGraph(channels)
     .addNode('commit', () => ({})).addEdge(START, 'commit').addEdge('commit', END)
@@ -31,8 +33,8 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
     async read(key) {
       await writes.get(key)
       const snapshot = await graph.getState(config(key))
-      const { history, lastPlayback, pendingProposal } = snapshot.values
-      return history && { ...history, lastPlayback, pendingProposal,
+      const { history, lastPlayback, pendingProposal, sessionConstraints } = snapshot.values
+      return history && { ...history, lastPlayback, pendingProposal, sessionConstraints,
         ...(pendingProposal ? { proposalVersion: snapshot.config.configurable.checkpoint_id } : {}) }
     },
     consumeProposal(key, version) {
@@ -44,7 +46,7 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
         return true
       })
     },
-    save(key, user, reply, at, seed = [], playback = null, pendingProposal = null, musicAction = null) {
+    save(key, user, reply, at, seed = [], playback = null, pendingProposal = null, musicAction = null, sessionConstraints = undefined) {
       return enqueue(key, async () => {
         // 初次迁移只接收历史文本，不允许客户端把动作、身份或回调写进快照。
         const previous = seed.length || musicAction ? (await graph.getState(config(key))).values.history : null
@@ -58,7 +60,11 @@ export function createThreadHistory(checkpointer = new MemorySaver()) {
           status: playback.status ?? (playback.isPlaying ? 'playing' : track ? 'paused' : 'none'),
           track: track ? { uri: track.uri, title: track.title, artist: track.artist } : null,
         } : null
-        await graph.invoke({ lastPlayback, pendingProposal, history: [
+        // sessionConstraints 三态：undefined 保持旧值（不进 update）、null 清除、
+        // 对象更新。缺省写 null 会像 pendingProposal 旧坑一样误清持续约束。
+        await graph.invoke({ lastPlayback, pendingProposal,
+          ...(sessionConstraints === undefined ? {} : { sessionConstraints: sessionConstraints === null ? null : normalizeSessionConstraints(sessionConstraints) }),
+          history: [
           ...initial,
           { role: 'user', content: user, at },
           { role: 'assistant', content: reply, at: new Date().toISOString(), ...(musicAction ? { musicAction } : {}) },

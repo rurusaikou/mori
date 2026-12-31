@@ -90,8 +90,8 @@ test('new shortcut search carries title and artist and expires a different pendi
 
 test('confirmed dislikes reach catalog filtering and result validation on both routes', async () => {
   const memoryRepository = { available: true, retrieveRelevant: async () => [
-    { id: 'confirmed', kind: 'preference', status: 'confirmed', tags: ['dimension:track', 'dislike'], track },
-    { id: 'candidate', kind: 'preference', status: 'candidate', tags: ['dimension:track', 'dislike'], track: { ...track, uri: 'other' } },
+    { id: 'confirmed', kind: 'preference', status: 'confirmed', score: 0.9, matchReason: 'KEYWORD', tags: ['dimension:track', 'dislike'], track },
+    { id: 'candidate', kind: 'preference', status: 'candidate', score: 0.9, matchReason: 'KEYWORD', tags: ['dimension:track', 'dislike'], track: { ...track, uri: 'other' } },
   ] }
   const agent = createMoriAgent(async () => ({
     content: '', model: 'test', toolCalls: [{ name: 'play_music', arguments: { acceptProposal: true } }],
@@ -149,4 +149,29 @@ test('play_music title evidence gate drops hallucinated titles', () => {
   const evidenced = adaptPlayMusic({ title: '晴天', artist: '周杰伦' }, { ...state, userMessage: '放周杰伦的晴天' })
   assert.equal(evidenced.name, 'search_music')
   assert.equal(evidenced.arguments.musicQuery.entity.title, '晴天')
+})
+
+test('router: matchedRule names the rule for logs without entering the action', () => {
+  assert.equal(routeByRules({ userMessage: '暂停', ...withTrack }).matchedRule, 'playback_control_pause')
+  assert.equal(routeByRules({ userMessage: '下一首', ...withTrack }).matchedRule, 'playback_control_next')
+  assert.equal(routeByRules({ userMessage: '播放《晴天》' }).matchedRule, 'explicit_search_titled')
+  assert.equal(routeByRules({ userMessage: '放周杰伦的晴天' }).matchedRule, 'explicit_search_artist_title')
+  const pending = { conversationState: { pendingProposal: { type: 'RECOMMEND', query: '轻快', status: 'AWAITING_CONFIRMATION' } } }
+  assert.equal(routeByRules({ userMessage: '好', ...pending }).matchedRule, 'proposal_yes')
+  assert.equal(routeByRules({ userMessage: '算了', ...pending }).matchedRule, 'proposal_no')
+  assert.equal('matchedRule' in routeByRules({ userMessage: '播放《晴天》' }).action, false)
+})
+
+test('router: miss and direct are both logged with matchedRule', async () => {
+  const direct = await shortcutAgent().execute({ ...withTrack, userMessage: '暂停' })
+  const directEntries = recentCapabilityLogs().filter(e => e.runId === direct.meta.runId)
+  assert.equal(directEntries.find(e => e.stage === 'agent_router_direct')?.matchedRule, 'playback_control_pause')
+  assert.equal(directEntries.some(e => e.stage === 'agent_router_miss'), false)
+
+  const agent = createMoriAgent(async () => ({ content: '好，聊聊。', toolCalls: [], model: 'test', tokenUsage: null }), { runtime: 'langgraph' })
+  const miss = await agent.execute({ userMessage: '今天天气不错', currentTrack: null, playbackState: { status: 'none', currentTrack: null, previousTrack: null, availability: 'ready' } })
+  const missEntries = recentCapabilityLogs().filter(e => e.runId === miss.meta.runId)
+  const missEntry = missEntries.find(e => e.stage === 'agent_router_miss')
+  assert.equal(missEntry?.matchedRule, null)
+  assert.equal(missEntry?.reason, 'no_rule_matched')
 })

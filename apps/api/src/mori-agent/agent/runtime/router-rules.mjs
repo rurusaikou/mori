@@ -18,12 +18,12 @@ export function routeByRules(input) {
 
   if (pendingProposal && PROPOSAL_YES.test(shortMessage)) {
     return {
-      kind: 'proposal_accept',
+      kind: 'proposal_accept', matchedRule: 'proposal_yes',
       action: { type: 'music_request', intent: 'RECOMMEND', query: pendingProposal.query ?? '' },
     }
   }
   if (pendingProposal && PROPOSAL_NO.test(shortMessage)) {
-    return { kind: 'proposal_reject', action: null, finalResponse: '好，那先不放。' }
+    return { kind: 'proposal_reject', matchedRule: 'proposal_no', action: null, finalResponse: '好，那先不放。' }
   }
 
   for (const [command, pattern] of CONTROL_RULES) {
@@ -31,7 +31,7 @@ export function routeByRules(input) {
       // 没有当前曲目时控制无意义，落回 companion 解释。
       if (!input?.currentTrack && !input?.playbackState?.currentTrack) return null
       return {
-        kind: 'playback_control',
+        kind: 'playback_control', matchedRule: `playback_control_${command.toLowerCase()}`,
         action: { type: 'playback_control', command },
       }
     }
@@ -39,9 +39,11 @@ export function routeByRules(input) {
 
   const search = explicitSearchTarget(message)
   if (search) {
+    // matchedRule 只供日志归因，不能混进下发给客户端的 action 参数。
+    const { matchedRule, ...searchAction } = search
     return {
-      kind: 'explicit_search',
-      action: { type: 'music_request', intent: 'SEARCH', ...search },
+      kind: 'explicit_search', matchedRule,
+      action: { type: 'music_request', intent: 'SEARCH', ...searchAction },
     }
   }
   return null
@@ -60,15 +62,19 @@ function explicitSearchTarget(message, knownTitle = null) {
     ? message.slice(0, -knownTitle.length) + '《' + knownTitle + '》'
     : message
   const titled = candidate.match(/^(?:播放|放|听|来一首|放一首|我想听|我要听)\s*《([^》]{1,60})》[。！!]?$/u)
-  if (titled) return { query: titled[1].trim(), target: { title: titled[1].trim() } }
+  if (titled) return { query: titled[1].trim(), target: { title: titled[1].trim() }, matchedRule: 'explicit_search_titled' }
   const byArtist = message.match(/^(?:播放|放|听|我想听|我要听)\s*(.{1,30}?)\s*的\s*(.{1,40}?)[。！!]?$/u)
   if (byArtist && !/歌|音乐|曲子$/u.test(byArtist[2])) {
     const artist = byArtist[1].trim()
     const work = byArtist[2].trim()
     const title = work.startsWith('《') && work.endsWith('》') ? work.slice(1, -1).trim() : work
-    return { query: `${artist} ${work}`, target: { artist, title } }
+    return { query: `${artist} ${work}`, target: { artist, title }, matchedRule: 'explicit_search_artist_title' }
   }
   const plain = message.match(/^(?:播放|放一首|来一首)\s+(.{2,40}?)[。！!]?$/u)
-  if (plain && !CONDITION_WORDS.test(plain[1])) return { query: plain[1].trim() }
+  if (plain && !CONDITION_WORDS.test(plain[1])) return { query: plain[1].trim(), matchedRule: 'explicit_search_plain' }
   return null
 }
+
+// M1 scope 信号实现在 session-constraints（memory Gate 也要复用同一纯函数，
+// 而 memory 不能 import agent/runtime）；router 层转导出保持调用点不变。
+export { detectSessionScopeSignal } from '../state/session-constraints.mjs'

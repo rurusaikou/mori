@@ -41,7 +41,7 @@ test('deduplicates an identical Music Fact and appends its evidence', async () =
   const client = {
     async query(sql, values) {
       queries.push({ sql, values })
-      if (/SELECT id,status,confidence FROM agent_memories/su.test(sql)) return { rows: [{ id: 'fact-1', status: 'candidate', confidence: 0.6 }] }
+      if (/SELECT id,status,confidence,content FROM agent_memories/su.test(sql)) return { rows: [{ id: 'fact-1', status: 'candidate', confidence: 0.6 }] }
       return { rows: [], rowCount: 1 }
     },
     release() {},
@@ -57,7 +57,7 @@ test('deduplicates an identical Music Fact and appends its evidence', async () =
   assert.equal(result.id, 'fact-1')
   assert.equal(result.deduplicated, true)
   assert.equal(result.status, 'confirmed')
-  assert.equal(queries.find(({ sql }) => /SELECT id,status,confidence FROM agent_memories/su.test(sql)).values[3], 'fact_key:preference:vocal:clear_female_vocal')
+  assert.equal(queries.find(({ sql }) => /SELECT id,status,confidence,content FROM agent_memories/su.test(sql)).values[3], 'fact_key:preference:vocal:clear_female_vocal')
   assert.equal(queries.filter(({ sql }) => /INSERT INTO memory_evidence/su.test(sql)).length, 1)
   assert.equal(queries.some(({ sql }) => /INSERT INTO agent_memories/su.test(sql)), false)
 })
@@ -136,4 +136,47 @@ test('supersedes a stale Taste Profile after its last supporting Fact is removed
   assert.deepEqual(profile, [])
   const staleUpdate = queries.find(({ sql }) => /SET status='superseded'/su.test(sql))
   assert.equal(staleUpdate.values[1], 'profile-old')
+})
+
+test('logs music_fact_upserted with exchange and dedup fields on both branches', async () => {
+  const logs = []
+  const logInfo = (category, event, data) => logs.push([category, event, data])
+  const duplicateClient = {
+    async query(sql) {
+      if (/SELECT id,status,confidence,content FROM agent_memories/su.test(sql)) return { rows: [{ id: 'fact-1', status: 'candidate', confidence: 0.6 }] }
+      return { rows: [], rowCount: 1 }
+    },
+    release() {},
+  }
+  const duplicateRepo = await createPostgresMemoryRepository({ pool: { query: async () => ({ rows: [] }), connect: async () => duplicateClient }, logInfo })
+  await duplicateRepo.upsertMusicFact({
+    userId: 'u1', category: 'preference', dimension: 'artist', attribute: '徐佳莹', content: '用户喜欢徐佳莹',
+    sourceMessageId: 'message-9', exchangeId: 'exchange-9', evidence: '我一直很喜欢徐佳莹', confidence: 0.9,
+    createdAt: '2026-12-30T05:00:00.000Z',
+  })
+  const dedupLog = logs.find(([, event]) => event === 'music_fact_upserted')
+  assert.equal(dedupLog[2].deduplicated, true)
+  assert.equal(dedupLog[2].exchangeId, 'exchange-9')
+  assert.equal(dedupLog[2].sourceMessageId, 'message-9')
+  assert.equal(dedupLog[2].memoryId, 'fact-1')
+
+  logs.length = 0
+  const insertClient = {
+    async query(sql) {
+      if (/INSERT INTO memory_nodes/su.test(sql)) return { rows: [{ id: 'node-1' }], rowCount: 1 }
+      return { rows: [], rowCount: 1 }
+    },
+    release() {},
+  }
+  const insertRepo = await createPostgresMemoryRepository({ pool: { query: async () => ({ rows: [] }), connect: async () => insertClient }, logInfo })
+  const inserted = await insertRepo.upsertMusicFact({
+    userId: 'u1', category: 'preference', dimension: 'artist', attribute: '周杰伦', content: '用户喜欢周杰伦',
+    sourceMessageId: 'message-10', exchangeId: 'exchange-10', evidence: '我喜欢周杰伦', confidence: 0.9,
+    createdAt: '2026-12-30T05:01:00.000Z',
+  })
+  const insertLog = logs.find(([, event]) => event === 'music_fact_upserted')
+  assert.equal(insertLog[2].deduplicated, false)
+  assert.equal(insertLog[2].exchangeId, 'exchange-10')
+  assert.equal(insertLog[2].sourceMessageId, 'message-10')
+  assert.equal(insertLog[2].memoryId, inserted.id)
 })

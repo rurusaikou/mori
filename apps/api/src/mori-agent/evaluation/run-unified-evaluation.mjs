@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { MORI_AGENT_PROMPT_VERSION } from '../response/generation/prompts.mjs'
 import { recentCapabilityLogs } from '../infrastructure/logger.mjs'
 import { createAgentLlm } from '../infrastructure/agent-llm.mjs'
 import { loadMoriPersona } from '../persona/persona-loader.mjs'
@@ -25,7 +28,28 @@ const agent = createMoriAgent(createAgentLlm(), {
 
 const results = []
 const evaluationCases = selectedEvaluationCases(UNIFIED_CONVERSATION_CASES)
-console.log(JSON.stringify({ type: 'evaluation_configuration', variant: evaluationVariant, runtime, personaMode, schemaMode, timePlacement, caseCount: evaluationCases.length, model: process.env.MORI_LLM_MODEL ?? null }))
+// Phase 0（M0）可复现基线：输出必须能回答“哪份代码、什么推理参数跑的”。
+// temperature 未在 agent-llm 中设置（用 Provider/Ollama 默认），如实记 null 不编造。
+function gitValue(args) {
+  try {
+    const root = fileURLToPath(new URL('../../../../../', import.meta.url))
+    return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
+  } catch { return null }
+}
+const commit = gitValue(['rev-parse', 'HEAD']) || null
+const worktreeStatus = gitValue(['status', '--porcelain'])
+const commitDirty = worktreeStatus === null ? null : worktreeStatus.length > 0
+const inference = {
+  model: process.env.MORI_LLM_MODEL ?? null,
+  apiStyle: process.env.MORI_LLM_API_STYLE?.trim().toLowerCase() || 'responses',
+  reasoningEffort: process.env.MORI_LLM_REASONING_EFFORT?.trim().toLowerCase() || null,
+  temperature: null,
+  maxTokens: { initial: 500, factRepair: 300, finalResponse: 500 },
+  deadlineMs: Number(process.env.MORI_AGENT_DEADLINE_MS) || 25_000,
+  timeoutMs: Number(process.env.MORI_LLM_TIMEOUT_MS) || 30_000,
+  promptVersion: MORI_AGENT_PROMPT_VERSION,
+}
+console.log(JSON.stringify({ type: 'evaluation_configuration', variant: evaluationVariant, runtime, personaMode, schemaMode, timePlacement, caseCount: evaluationCases.length, commit, commitDirty, inference, model: inference.model }))
 for (const testCase of evaluationCases) {
   const result = await agent.execute(structuredClone(testCase.input), { onStreamEvent: () => {} })
   if (!result.success && /fetch failed|ECONNREFUSED|ENOTFOUND/u.test(result.error ?? '')) {
@@ -37,6 +61,8 @@ for (const testCase of evaluationCases) {
   const evaluation = evaluateConversationCase(testCase, result)
   evaluation.runId = result.meta?.runId ?? null
   evaluation.directRoute = entries.find((entry) => entry.stage === 'agent_router_direct')?.kind ?? null
+  evaluation.matchedRule = entries.find((entry) => entry.stage === 'agent_router_direct')?.matchedRule ?? null
+  evaluation.routerMiss = entries.some((entry) => entry.stage === 'agent_router_miss')
   evaluation.modelOutputs = entries.filter((entry) => entry.stage === 'agent_model_raw_output').map((entry) => ({ phase: entry.phase, content: entry.raw?.content, toolCalls: entry.raw?.toolCalls }))
   evaluation.ttftMs = entries.find((entry) => entry.stage === 'agent_unified_first_delta')?.ttftMs ?? null
   evaluation.postprocessing = entries.filter((entry) => entry.stage === 'agent_response_postprocessing').map((entry) => ({ phase: entry.phase, processors: entry.processors }))
@@ -47,6 +73,6 @@ for (const testCase of evaluationCases) {
 if (results.length) {
   const failed = results.filter((result) => !result.passed)
   console.log(`Unified conversation evaluation: ${results.length - failed.length}/${results.length} passed`)
-  console.log(JSON.stringify({ type: 'evaluation_summary', ...summarizeEvaluationRun(results, evaluationVariant) }))
+  console.log(JSON.stringify({ type: 'evaluation_summary', commit, commitDirty, inference, ...summarizeEvaluationRun(results, evaluationVariant) }))
   if (failed.length) process.exitCode = 1
 }

@@ -45,6 +45,38 @@ export type RecommendationEvidence = {
   reasons: string[]
   missingFeatures: string[]
   matchedFeatures: Array<{ feature: string; actual: number; target: number; source: 'REQUEST' | 'USER_PROFILE' }>
+  exploration?: boolean
+  profileVersion?: number
+  scoreBreakdown?: { explicit?: number; behavior?: number; taste?: number; recency?: number; diversity?: number }
+}
+// Phase 2 Recommendation Context（设计 v1.0 §8.2）：服务端下发的结构化
+// 推荐上下文，Extension 排序消费；preferences 只含已确认偏好，
+// behavior_signals 是行为统计信号（只参与排序，不作偏好断言）。
+// Phase 4：scene 存在时为情境偏好，仅当 scene ∈ RecommendationContext.scenes
+// 时参与排序；缺省为全局偏好。
+export type RecommendationPreference =
+  | { kind: 'track'; uri: string; title: string | null; artist: string | null; scene?: string }
+  | { kind: 'artist'; artist: string; scene?: string }
+  | { kind: string; value: string; scene?: string }
+export type RecommendationContext = {
+  constraints: Partial<SessionConstraints>
+  scenes?: string[]
+  preferences: RecommendationPreference[]
+  negative_preferences: RecommendationPreference[]
+  taste_profile: {
+    artist_distribution: Array<{ artist: string; share: number; score: number; eventCount: number }>
+    feature_means: Record<string, number>
+    feature_coverage: number
+    degraded: boolean
+    sample_size: number
+    recent_changes: Array<{ artist: string; recentShare: number; previousShare: number; delta: number }>
+    behavior_signals: {
+      tracks: Array<{ uri: string; score: number }>
+      artists: Array<{ artist: string; score: number }>
+    }
+  }
+  recent_tracks: Array<{ uri: string; title: string; artist: string; occurredAt: string }>
+  exploration_policy: { rate: number; seed: string | null }
 }
 export type MusicActionSummary = {
   actionId: string
@@ -112,6 +144,8 @@ export type LastActionResult = {
   userVisibleReason: string
   observedAt: number
 }
+/** 当前听歌活动的持续约束（M1）；mood 为软约束，只保存/继承/传递。 */
+export type SessionConstraints = { artist: string | null; exclusiveArtist: boolean; mood: string | null }
 export type PendingMusicProposal = {
   type: 'RECOMMEND'
   query: string
@@ -128,6 +162,8 @@ export type ConversationState = {
   unresolvedContext: string | null
   /** Mori 明确提出、尚未被用户接受或拒绝的音乐建议。 */
   pendingProposal: PendingMusicProposal | null
+  /** 服务端 checkpoint 为准；Extension 只保留回送，不自行推断。 */
+  sessionConstraints?: SessionConstraints | null
   /** Previous selection scope, not permission for a new action. */
   activeMusicRequest?: MusicTaskState | { intent: 'SEARCH' | 'RECOMMEND'; query: string; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; task?: MusicTask } | null
   lastMusicSelection?: MusicActionSummary | null
@@ -145,6 +181,7 @@ export const EMPTY_CONVERSATION_STATE: ConversationState = {
   lastAssistantMessage: null,
   unresolvedContext: null,
   pendingProposal: null,
+  sessionConstraints: { artist: null, exclusiveArtist: false, mood: null },
   lastActionResult: null,
 }
 

@@ -9,5 +9,5 @@ export function createAgentActionExecutor(deps: {
   actionFailure: typeof actionFailure
   logInfo: typeof logInfo
   logError: typeof logError
-  onSelected?: () => void
+  onSelected?: (request: { actionId?: string }) => void
 }): (request: AgentClientAction) => Promise<MusicActionExecution>

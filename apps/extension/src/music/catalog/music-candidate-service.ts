@@ -4,7 +4,7 @@ import type { MusicController } from '../playback/music-controller'
 import { extensionStorage } from '../../storage/extension-storage'
 import { logError, logInfo } from '../../background/logger'
 import { normalizeMusicSearchText } from './music-search-ranking.mjs'
-import { resolveSearchCandidates, rankRecommendations } from '../recommendation/music-recommendation-ranking.mjs'
+import { resolveSearchCandidates, rankRecommendations, seededRandom } from '../recommendation/music-recommendation-ranking.mjs'
 import { executeMusicQuery } from './music-query-executor.mjs'
 
 export function createMusicCandidateService(music: MusicController) {
@@ -120,8 +120,11 @@ async function findMusicCandidates(request: MusicRequestAction) {
     logError('conversation', 'music_feature_cache_unavailable', error, { ...correlation, requestedIsrcCount: isrcs.length, durationMs: Date.now() - featureStartedAt })
   }
   const rankingStartedAt = Date.now()
-  trace('music_recommendation_ranking_started', { candidateCount: candidates.length, preferredCount: request.preferredUris?.length ?? 0, excludedCount: query.exclusions.uris.length })
-  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: { target, features: query.preferences }, excluded: query.exclusions.uris, preferred: request.preferredUris, recent: request.recentUris ?? [] })
+  trace('music_recommendation_ranking_started', { candidateCount: candidates.length, preferredCount: request.preferredUris?.length ?? 0, excludedCount: query.exclusions.uris.length, profileVersion: request.profileVersion ?? null, hasRecommendationContext: Boolean(request.recommendationContext), tasteDegraded: request.recommendationContext?.taste_profile?.degraded ?? null, featureCoverage: request.recommendationContext?.taste_profile?.feature_coverage ?? null })
+  // Phase 2：有 Recommendation Context 时排序消费它，抖动改种子随机
+  // （seed=actionId）使同一次决策可复现；无 context 保持原行为。
+  const recommendationContext = request.recommendationContext ?? null
+  const ranked = rankRecommendations({ candidates, library, featuresByIsrc, profile, conditions: { target, features: query.preferences }, excluded: query.exclusions.uris, preferred: request.preferredUris, recent: request.recentUris ?? [], recommendationContext, profileVersion: request.profileVersion ?? null, ...(recommendationContext?.exploration_policy?.seed != null ? { random: seededRandom(recommendationContext.exploration_policy.seed) } : {}) })
   trace('music_recommendation_ranking_completed', {
     rankedCount: ranked.length, durationMs: Date.now() - rankingStartedAt,
     topCandidates: ranked.slice(0, 3).map((entry) => ({ ...trackSummary(entry.track), score: Number(entry.score.toFixed(3)), reasons: entry.evidence.reasons, missingFeatures: entry.evidence.missingFeatures, matchedFeatures: entry.evidence.matchedFeatures })),

@@ -1,13 +1,29 @@
 export const DEFAULT_CONTEXT_BUDGET = Object.freeze({
   personaChars: 4_000,
-  runtimeChars: 1_800,
-  memoryChars: 4_000,
+  runtimeChars: 1_600,
+  // Phase 4 分段预算：外部知识从 runtime 拆出独立限额，当前事实
+  // 不被知识文本挤掉；总量与拆分前同量级。
+  knowledgeChars: 1_200,
+  memoryChars: 3_200,
   instructionsChars: 900,
   historyChars: 7_200,
   historyBytes: 7_200,
   perMessageChars: 1_200,
   latestMessageChars: 4_000,
 })
+
+/** Phase 4：Requirement 分段预算覆盖。persona/instructions 是系统
+ * 规则层，永不因任务收紧（冲突优先级最高）；只收紧记忆/知识/历史。 */
+export function budgetForRequirement(requirement, base = DEFAULT_CONTEXT_BUDGET) {
+  if (!requirement?.budget) return base
+  return {
+    ...base,
+    ...(Number.isFinite(requirement.budget.memoryChars) ? { memoryChars: requirement.budget.memoryChars } : {}),
+    ...(Number.isFinite(requirement.budget.knowledgeChars) ? { knowledgeChars: requirement.budget.knowledgeChars } : {}),
+    ...(Number.isFinite(requirement.budget.historyChars)
+      ? { historyChars: requirement.budget.historyChars, historyBytes: requirement.budget.historyChars } : {}),
+  }
+}
 
 export function clipContextText(value, maxChars, suffix = '\n…（上下文预算截断）') {
   const text = String(value ?? '')

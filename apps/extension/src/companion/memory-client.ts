@@ -18,7 +18,7 @@ export async function syncMoment(memory: MusicMemory) {
   })
 }
 
-export async function syncListeningTransition(previous: PlaybackState, current: PlaybackState, source: ListeningSource = 'unknown') {
+export async function syncListeningTransition(previous: PlaybackState, current: PlaybackState, source: ListeningSource = 'unknown', recommendationId: string | null = null) {
   const events: Array<{ state: PlaybackState; type: ListeningEventType }> = []
   const changed = previous.track?.uri !== current.track?.uri
   if (changed && previous.track && previous.isPlaying) {
@@ -31,6 +31,9 @@ export async function syncListeningTransition(previous: PlaybackState, current: 
     eventId: crypto.randomUUID(),
     type,
     source,
+    // Phase 2：仅当跃迁由该推荐动作引起时关联；确定不了传 null，服务端记 unknown。
+    recommendationId,
+    actionId: recommendationId,
     track: trackPayload(state.track!),
     positionMs: state.progressMs,
     durationMs: state.durationMs,
@@ -67,6 +70,20 @@ export async function listPendingMemories(): Promise<PendingMemory[]> {
 
 export async function confirmPendingMemory(id: string) {
   return postMemory(`/memory/memories/${id}/confirm`, {})
+}
+
+export async function rejectPendingMemory(id: string) {
+  return postMemory(`/memory/memories/${id}/reject`, {})
+}
+
+export async function updatePendingMemory(id: string, content: string) {
+  const apiBaseUrl = (await extensionStorage.getApiBaseUrl()).replace(/\/$/, '')
+  const response = await fetch(`${apiBaseUrl}/memory/memories/${id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content }),
+  })
+  const result = await response.json().catch(() => ({})) as { error?: string }
+  if (!response.ok) throw new Error(result.error || `Memory HTTP ${response.status}`)
+  return result
 }
 
 export async function deletePendingMemory(id: string) {

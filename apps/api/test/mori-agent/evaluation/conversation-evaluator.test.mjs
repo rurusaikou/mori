@@ -156,3 +156,36 @@ test('rain jazz regression detects title substitution and reports measured TTFT 
   assert.equal(good.passed, true)
   assert.deepEqual(summarizeEvaluationRun([{ ...good, ttftMs: 123 }, bad]).ttftMs, { p50: 123, p95: 123, samples: 1 })
 })
+
+test('summary lists failures with baseId and counts misaction separately from inaction', () => {
+  const results = [
+    evaluateConversationCase(
+      { id: 'chat-case#1', baseId: 'chat-case', category: 'decision_stability', severity: 'P0', expectedAction: null },
+      { success: true, finalResponse: '好。', action: { type: 'playback_control', command: 'NEXT' } },
+    ),
+    evaluateConversationCase(
+      { id: 'pause-case', category: 'action_authorization', severity: 'P1', expectedAction: { type: 'playback_control', command: 'PAUSE' } },
+      { success: true, finalResponse: '好。', action: null },
+    ),
+    evaluateConversationCase(
+      { id: 'wrong-command', category: 'action_authorization', severity: 'P0', expectedAction: { type: 'playback_control', command: 'PAUSE' } },
+      { success: true, finalResponse: '好。', action: { type: 'playback_control', command: 'NEXT' } },
+    ),
+    evaluateConversationCase(
+      { id: 'ok-case', category: 'decision_stability', severity: 'P2', expectedAction: null },
+      { success: true, finalResponse: '好。', action: null },
+    ),
+  ]
+  const summary = summarizeEvaluationRun(results)
+  assert.deepEqual(summary.failures.map((failure) => failure.id), ['chat-case#1', 'pause-case', 'wrong-command'])
+  assert.equal(summary.failures[0].baseId, 'chat-case')
+  assert.equal(summary.failures[0].category, 'decision_stability')
+  assert.equal(summary.failures[0].severity, 'P0')
+  assert.ok(summary.failures[0].issues.length > 0)
+  // 不该动却动、动错了算 misaction；该动没动（pause-case）不算。
+  assert.deepEqual(summary.misaction.ids, ['chat-case#1', 'wrong-command'])
+  assert.equal(summary.misaction.count, 2)
+  assert.equal(summary.misaction.rate, 0.5)
+  assert.equal(results[0].baseId, 'chat-case')
+  assert.equal(results[3].baseId, 'ok-case')
+})

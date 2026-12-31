@@ -41,9 +41,11 @@ type Props = {
   onGetPendingMemories: () => Promise<PendingMemory[]>
   onConfirmMemory: (id: string) => Promise<PendingMemory[]>
   onDeleteMemory: (id: string) => Promise<PendingMemory[]>
+  onRejectMemory: (id: string) => Promise<PendingMemory[]>
+  onUpdateMemory: (id: string, content: string) => Promise<PendingMemory[]>
 }
 
-export function PlayerCard({ playback, spotifyConnected, messages, memories, chatStream, settingsOpen, onOpenSettings, onCloseSettings, onCollapse, onToggle, onCommand, onSeek, onSetPlaybackMode, onSend, onSaveMemory, onGetPlaylists, onHasLibraryCache, onRefreshLibrary, onGetPlaylistTracks, onPlayUri, onGetMusicPreference, onAnalyzeMusicPreference, onGetPendingMemories, onConfirmMemory, onDeleteMemory }: Props) {
+export function PlayerCard({ playback, spotifyConnected, messages, memories, chatStream, settingsOpen, onOpenSettings, onCloseSettings, onCollapse, onToggle, onCommand, onSeek, onSetPlaybackMode, onSend, onSaveMemory, onGetPlaylists, onHasLibraryCache, onRefreshLibrary, onGetPlaylistTracks, onPlayUri, onGetMusicPreference, onAnalyzeMusicPreference, onGetPendingMemories, onConfirmMemory, onDeleteMemory, onRejectMemory, onUpdateMemory }: Props) {
   const [view, setView] = useState<View>('playlists')
   const [settingsView, setSettingsView] = useState<'settings' | 'preference'>('settings')
   const [preferenceView, setPreferenceView] = useState<MusicPreferenceView>('overview')
@@ -116,7 +118,7 @@ export function PlayerCard({ playback, spotifyConnected, messages, memories, cha
         <button type="button" className="panel-close" onClick={onCollapse} aria-label="收起 Mori 面板" title="收起面板">●</button>
       </span>
     </header>
-    {settingsOpen ? <SettingsPanel spotifyConnected={spotifyConnected} getMusicPreference={onGetMusicPreference} analyzeMusicPreference={onAnalyzeMusicPreference} getPendingMemories={onGetPendingMemories} confirmMemory={onConfirmMemory} deleteMemory={onDeleteMemory} view={settingsView} preferenceView={preferenceView} onPreferenceViewChange={setPreferenceView} onOpenPreference={() => { setSettingsView('preference'); setPreferenceView('overview') }} /> : <><section className="expanded-player" aria-label="当前歌曲播放器">
+    {settingsOpen ? <SettingsPanel spotifyConnected={spotifyConnected} getMusicPreference={onGetMusicPreference} analyzeMusicPreference={onAnalyzeMusicPreference} getPendingMemories={onGetPendingMemories} confirmMemory={onConfirmMemory} deleteMemory={onDeleteMemory} rejectMemory={onRejectMemory} updateMemory={onUpdateMemory} view={settingsView} preferenceView={preferenceView} onPreferenceViewChange={setPreferenceView} onOpenPreference={() => { setSettingsView('preference'); setPreferenceView('overview') }} /> : <><section className="expanded-player" aria-label="当前歌曲播放器">
       <div className="expanded-track-row">
         <span className={`expanded-cover ${playback.isPlaying ? 'spinning' : ''}`}>
           {playback.track?.artwork ? <img src={playback.track.artwork} alt="" /> : <span>♪</span>}

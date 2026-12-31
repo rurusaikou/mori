@@ -222,3 +222,17 @@ test('mirrored catalog events show the concrete search or recommendation Tool st
   assert.match(line, /Action action-search/)
   assert.match(line, /"constraintMatchedCount":1/)
 })
+
+test('formats router miss, thread id and archive message ids instead of dropping them', () => {
+  const base = { source: 'runtime', timestamp: '2026-12-30T05:00:00.000Z', runId: 'run-m0', requestId: 'request-m0', exchangeId: 'exchange-m0', capability: 'conversation_agent', promptVersion: 'mori-agent-v1.6' }
+  const miss = formatCapabilityLogLine({ ...base, stage: 'agent_router_miss', matchedRule: null, reason: 'no_rule_matched', hasPendingProposal: false, hasCurrentTrack: true, messageLength: 6 })
+  assert.match(miss, /未命中快捷路径/)
+  assert.match(miss, /no_rule_matched/)
+
+  const received = formatCapabilityLogLine({ ...base, stage: 'agent_route_received', threadId: 'thread-m0', userMessage: '你好' })
+  assert.match(received, /Thread thread-m0/)
+
+  const archived = formatCapabilityLogLine({ ...base, stage: 'agent_conversation_archived', userMessageId: 'user-m0', assistantMessageId: 'assistant-m0', userMessageStatus: 'completed', assistantMessageStatus: 'completed', awaitsClientActionResult: false })
+  assert.match(archived, /user-m0/)
+  assert.match(archived, /assistant-m0/)
+})

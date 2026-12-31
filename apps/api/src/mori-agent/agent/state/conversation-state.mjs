@@ -1,4 +1,5 @@
 import { normalizeConditions, normalizeFeedback, normalizeMusicQuery, normalizeMusicTask, normalizeTarget } from '../../music/catalog/music-request.mjs'
+import { EMPTY_SESSION_CONSTRAINTS, normalizeSessionConstraints } from './session-constraints.mjs'
 export const EMPTY_CONVERSATION_STATE = Object.freeze({
   activeTopic: null,
   entities: [],
@@ -7,6 +8,7 @@ export const EMPTY_CONVERSATION_STATE = Object.freeze({
   lastAssistantMessage: null,
   unresolvedContext: null,
   pendingProposal: null,
+  sessionConstraints: EMPTY_SESSION_CONSTRAINTS,
 })
 
 export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_STATE) {
@@ -26,6 +28,8 @@ export function normalizeConversationState(value, fallback = EMPTY_CONVERSATION_
     musicTask: normalizeSemanticTask(value.musicTask ?? fallback.musicTask),
     activeMusicRequest: normalizeActiveMusicRequest(value.activeMusicRequest ?? fallback.activeMusicRequest),
     pendingProposal: normalizePendingProposal(value.pendingProposal, fallback.pendingProposal),
+    // 服务端 checkpoint 注入为准（routes/agent 无条件覆盖）；这里只做形状规范化。
+    sessionConstraints: normalizeSessionConstraints(value.sessionConstraints, fallback.sessionConstraints),
     ...(Array.isArray(value.musicFeedback ?? fallback.musicFeedback) ? { musicFeedback: normalizeFeedback(value.musicFeedback ?? fallback.musicFeedback) } : {}),
     ...(Array.isArray(value.retractedFacts ?? fallback.retractedFacts) ? { retractedFacts: normalizeRetractedFacts(value.retractedFacts ?? fallback.retractedFacts) } : {}),
     ...(Array.isArray(value.musicKnowledge ?? fallback.musicKnowledge) ? { musicKnowledge: normalizeMusicKnowledge(value.musicKnowledge ?? fallback.musicKnowledge) } : {}),

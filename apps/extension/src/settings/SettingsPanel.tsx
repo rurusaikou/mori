@@ -20,9 +20,11 @@ type Props = {
   getPendingMemories: () => Promise<PendingMemory[]>
   confirmMemory: (id: string) => Promise<PendingMemory[]>
   deleteMemory: (id: string) => Promise<PendingMemory[]>
+  rejectMemory: (id: string) => Promise<PendingMemory[]>
+  updateMemory: (id: string, content: string) => Promise<PendingMemory[]>
 }
 
-export function SettingsPanel({ spotifyConnected, getMusicPreference, analyzeMusicPreference, view, preferenceView, onOpenPreference, onPreferenceViewChange, getPendingMemories, confirmMemory, deleteMemory }: Props) {
+export function SettingsPanel({ spotifyConnected, getMusicPreference, analyzeMusicPreference, view, preferenceView, onOpenPreference, onPreferenceViewChange, getPendingMemories, confirmMemory, deleteMemory, rejectMemory, updateMemory }: Props) {
   const spotifyStatus = spotifyConnected ? '已连接' : '尚未连接'
 
   if (view === 'preference') return <MusicPreferencePanel getState={getMusicPreference} analyze={analyzeMusicPreference} view={preferenceView} onViewChange={onPreferenceViewChange} />
@@ -33,7 +35,7 @@ export function SettingsPanel({ spotifyConnected, getMusicPreference, analyzeMus
       <SettingsRow title="音乐品味" description="分析节奏、能量、律动与声音质感" onClick={onOpenPreference} />
     </SettingsGroup>
     <SettingsGroup title="数据与隐私">
-      <PendingMemories getPendingMemories={getPendingMemories} confirmMemory={confirmMemory} deleteMemory={deleteMemory} />
+      <PendingMemories getPendingMemories={getPendingMemories} confirmMemory={confirmMemory} deleteMemory={deleteMemory} rejectMemory={rejectMemory} updateMemory={updateMemory} />
       <SettingsRow title="数据管理" description="查看、导出或删除 Mori 数据" planned />
     </SettingsGroup>
     <SettingsGroup title="关于">
@@ -55,9 +57,10 @@ function SettingsRow({ title, description, planned = false, onClick }: { title: 
 }
 
 // candidate 记忆确认区：Mori 对话中从不主动问，只在这里由用户确认或删除。
-function PendingMemories({ getPendingMemories, confirmMemory, deleteMemory }: Pick<Props, 'getPendingMemories' | 'confirmMemory' | 'deleteMemory'>) {
+function PendingMemories({ getPendingMemories, confirmMemory, deleteMemory, rejectMemory, updateMemory }: Pick<Props, 'getPendingMemories' | 'confirmMemory' | 'deleteMemory' | 'rejectMemory' | 'updateMemory'>) {
   const [memories, setMemories] = useState<PendingMemory[] | null>(null)
   const [error, setError] = useState('')
+  const [editing, setEditing] = useState<{ id: string; content: string } | null>(null)
   useEffect(() => {
     let cancelled = false
     getPendingMemories()
@@ -70,11 +73,21 @@ function PendingMemories({ getPendingMemories, confirmMemory, deleteMemory }: Pi
   return <div>
     <SettingsRow title="待确认记忆" description={`${memories.length} 条等你确认，确认后 Mori 才会当作事实使用`} />
     {memories.map((memory) => <div key={memory.id} className="settings-row">
-      <span><strong>{memory.content}</strong></span>
-      <span>
-        <button type="button" onClick={() => void confirmMemory(memory.id).then(setMemories)}>确认</button>
-        <button type="button" onClick={() => void deleteMemory(memory.id).then(setMemories)}>删除</button>
-      </span>
+      {editing?.id === memory.id
+        ? <span>
+            <input value={editing.content} onChange={(event) => setEditing({ id: memory.id, content: event.target.value })} aria-label="修改记忆内容" />
+            <button type="button" onClick={() => void updateMemory(memory.id, editing.content).then((items) => { setMemories(items); setEditing(null) })}>保存</button>
+            <button type="button" onClick={() => setEditing(null)}>取消</button>
+          </span>
+        : <>
+            <span><strong>{memory.content}</strong></span>
+            <span>
+              <button type="button" onClick={() => void confirmMemory(memory.id).then(setMemories)}>确认</button>
+              <button type="button" onClick={() => setEditing({ id: memory.id, content: memory.content })}>修改</button>
+              <button type="button" onClick={() => void rejectMemory(memory.id).then(setMemories)}>拒绝</button>
+              <button type="button" onClick={() => void deleteMemory(memory.id).then(setMemories)}>删除</button>
+            </span>
+          </>}
     </div>)}
   </div>
 }

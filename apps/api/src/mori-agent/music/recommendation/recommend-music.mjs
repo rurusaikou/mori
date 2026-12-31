@@ -16,6 +16,7 @@ export function createRecommendMusicTool() {
         ...(args.task ? { task: args.task } : {}),
         ...(args.musicQuery ? { musicQuery: args.musicQuery } : {}),
         ...(args.preferredUris?.length ? { preferredUris: args.preferredUris } : {}),
+        ...(args.effectiveConstraints ? { effectiveConstraints: args.effectiveConstraints } : {}),
         tracks: [],
       }
     },

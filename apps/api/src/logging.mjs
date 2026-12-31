@@ -113,17 +113,37 @@ function describe(entry) {
     'memory/moment_saved': () => `音乐瞬间已保存${entry.track?.title ? `，歌曲《${safe(entry.track.title)}》` : ''}${entry.mood ? `，心情“${moodName(entry.mood)}”` : ''}。`,
     'memory/repository_ready': () => `Memory Repository 已连接 PostgreSQL + pgvector（向量维度 ${entry.dimensions}，Embedding 模型 ${safe(entry.embeddingModel)}）。`,
     'memory/chain_status': () => `repositoryAvailable=${entry.repositoryAvailable}，postTurnExtraction=${entry.postTurnExtraction}，threadBackend=${safe(entry.threadBackend)}，embeddingConfigured=${entry.embeddingConfigured}。`,
-    'memory/post_turn_processing_completed': () => `抽取完成，事实 ${entry.factCount} 条，Moment ${entry.momentCount} 条，${entry.factCount ? '本轮刷新画像维度 ' + entry.tasteDimensionCount : '本轮未刷新画像'}。`,
-    'memory/consolidation_completed': () => `巩固完成 ${entry.completed}/${entry.days} 天，事实 ${entry.factCount} 条，Moment ${entry.momentCount} 条，过期 ${entry.expired} 条，向量回填 ${entry.backfill?.filled} 条。`,
+    'memory/post_turn_processing_completed': () => `抽取完成，事实 ${entry.factCount} 条，Moment ${entry.momentCount} 条，${entry.factCount ? '本轮刷新画像维度 ' + entry.tasteDimensionCount : '本轮未刷新画像'}；gateDecision=${safe(entry.gateDecision)}，gateReason=${safe(entry.gateReason)}，candidateRecords=${json(entry.candidateRecords)}，validationDecisions=${json(entry.validationDecisions)}。`,
+    'memory/candidate_validation_rejected': () => `候选校验拒绝，不落长期记忆；channel=${safe(entry.channel)}，kind=${safe(entry.kind)}，category=${safe(entry.category)}，dimension=${safe(entry.dimension)}，validationDecision=${safe(entry.validationDecision)}，reason=${safe(entry.reason)}。`,
+    'memory/ingestion_gate_skipped': () => `入口过滤拦截，不进长期记忆抽取；messageId=${safe(entry.messageId)}，gateDecision=${safe(entry.gateDecision)}，gateReason=${safe(entry.gateReason)}。`,
+    'memory/explicit_feedback_persisted': () => `显式反馈已写入候选记忆，歌曲 ${safe(entry.trackUri)}；gateDecision=${safe(entry.gateDecision)}，gateReason=${safe(entry.gateReason)}，candidateRecords=${json(entry.candidateRecords)}。`,
+    'memory/music_fact_upserted': () => `音乐事实已写入（memoryId=${safe(entry.memoryId)}，factCategory=${safe(entry.factCategory)}，status=${safe(entry.status)}，deduplicated=${safe(entry.deduplicated)}，dedupDecision=${safe(entry.dedupDecision)}，factKey=${safe(entry.factKey)}，evidenceCount=${safe(entry.evidenceCount)}，exchangeId=${safe(entry.exchangeId)}，sourceMessageId=${safe(entry.sourceMessageId)}，supersedesId=${safe(entry.supersedesId)}）。`,
+    'memory/consolidation_completed': () => `巩固完成 ${entry.completed}/${entry.days} 天，事实 ${entry.factCount} 条，Moment ${entry.momentCount} 条，过期 ${entry.expired} 条，向量回填 ${entry.backfill?.filled} 条，Gate 拦截 ${entry.gateSkipped ?? 0} 条，校验拒绝 ${entry.validationRejected ?? 0} 条。`,
     'memory/conversation_stored': () => `已归档 ${entry.localDate} 的${entry.role === 'user' ? '用户消息' : 'Mori 回复'}（状态：${safe(entry.status)}）。`,
     'memory/listening_event_stored': () => `已记录听歌事件 ${safe(entry.type)}，歌曲 ${safe(entry.trackUri)}。`,
     'memory/moment_persisted': () => `音乐瞬间已写入长期 Memory（心情：${moodName(entry.mood)}${entry.trackUri ? `，歌曲：${safe(entry.trackUri)}` : ''}）。`,
+    'memory/memories_mentioned': () => `已记录记忆提及时间（更新 ${entry.updated} 条），提及冷却跨重启生效。`,
+    'memory/conversation_search_completed': () => `历史对话检索完成，模式 ${entry.mode === 'hybrid' ? '语义+关键词' : '关键词'}，返回 ${entry.matchCount} 条（注入与否见 conversationDecisions）。`,
+    'memory/conversation_embedding_backfilled': () => `历史对话向量回填 ${entry.filled}/${entry.scanned} 条。`,
     'memory/search_completed': () => `Memory 检索完成，模式 ${entry.mode === 'hybrid' ? '语义+关键词' : '关键词'}，返回 ${entry.matchCount} 条相关记忆。`,
     'memory/embedding_failed': () => `Memory 向量生成失败，本次降级为关键词能力：${safe(entry.error)}。`,
     'memory/moment_persist_failed': () => `音乐瞬间写入服务端失败：${safe(entry.error)}。`,
     'memory/listening_sync_failed': () => `听歌事件同步失败：${safe(entry.error)}。`,
     'memory/listening_graph_refresh_failed': () => `听歌事实已保存，但频繁收听关系刷新失败：${safe(entry.error)}。`,
-    'memory/memory_deleted': () => entry.deleted ? '用户记忆已软删除，不再参与检索。' : '未找到需要删除的用户记忆。',
+    'memory/memory_deleted': () => entry.deleted ? '用户记忆已删除并传播到向量/证据/关联/摘要，tombstone 已记录，不再参与检索或重新生成。' : '未找到需要删除的用户记忆。',
+    'memory/memory_rejected': () => `候选记忆已拒绝（kind=${safe(entry.kind)}），tombstone 已记录，不再重新生成。`,
+    'memory/memory_updated': () => entry.updated ? '用户记忆内容已修改并重算向量。' : '未找到可修改的用户记忆。',
+    'memory/memory_job_enqueued': () => `记忆任务已入队（jobType=${safe(entry.jobType)}，deduplicated=${safe(entry.deduplicated)}，durable=${safe(entry.durable)}）。`,
+    'memory/memory_job_completed': () => `记忆任务完成（jobType=${safe(entry.jobType)}，attempts=${safe(entry.attempts)}）。`,
+    'memory/memory_job_failed': () => `记忆任务失败（jobType=${safe(entry.jobType)}，attempts=${safe(entry.attempts)}，dead=${safe(entry.dead)}，nextRetryAt=${safe(entry.nextRetryAt)}）：${safe(entry.error)}。`,
+    'memory/memory_jobs_recovered': () => `启动恢复遗留记忆任务 ${entry.recovered} 条。`,
+    'memory/memory_maintenance_completed': () => `长期维护完成：candidate 归档 ${entry.expired} 条，Taste 维度 ${entry.tasteDimensionCount} 个，摘要${entry.summaryRegenerated ? '已重生成' : '未变化'}，画像版本 ${safe(entry.profileVersion)}${entry.errors?.length ? `，失败步骤 ${list(entry.errors)}` : ''}。`,
+    'memory/memory_maintenance_step_failed': () => `长期维护步骤 ${safe(entry.step)} 失败：${safe(entry.error)}。`,
+    'memory/candidates_archived': () => `Candidate TTL 到期归档 ${entry.archived} 条（关联候选 ${entry.linkedAssociationsArchived} 条，TTL ${entry.ttlDays} 天）。`,
+    'music_knowledge/cache_hit': () => `语义缓存命中（aspect=${safe(entry.aspect)}，entityType=${safe(entry.entityType)}，cacheVersion=${entry.cacheVersion}，sources=${list(entry.sources)}，outcome=${safe(entry.outcome)}）。`,
+    'music_knowledge/cache_miss': () => `语义缓存未命中（aspect=${safe(entry.aspect)}，entityType=${safe(entry.entityType)}，cacheVersion=${entry.cacheVersion}，reason=${safe(entry.reason)}）。`,
+    'music_knowledge/lookup_completed': () => `音乐知识查询完成（outcome=${safe(entry.outcome)}，cacheHit=${entry.cacheHit}，factCount=${entry.factCount}，retrievalLatencyMs=${entry.retrievalLatencyMs}）。`,
+    'memory/memory_tombstone_blocked': () => `已删除/拒绝记忆的重新生成被 tombstone 拦截（key=${safe(entry.factKey)}）。`,
     'conversation/message_exchange': () => `对话完成：用户“${safe(entry.userText)}”，Mori“${safe(entry.moriText)}”。`,
     'conversation/chat_request_received': () => `扩展收到用户发送请求：“${safe(entry.text)}”。`,
     'conversation/conversation_user_message_stored': () => `用户消息已先落入本地会话存储（消息 ID：${safe(entry.userMessageId)}）。`,
@@ -189,6 +209,10 @@ function metrics(entry) {
   if (entry.averageBpm === undefined) return ''
   const percent = (value) => value === null || value === undefined ? '—' : `${Math.round(Number(value) * 100)}%`
   return `；平均节奏 ${entry.averageBpm === null ? '—' : `${Math.round(Number(entry.averageBpm))} BPM`}，能量 ${percent(entry.energy)}，律动 ${percent(entry.groove)}，明亮度 ${percent(entry.mood)}，原声感 ${percent(entry.acousticness)}`
+}
+
+function json(value) {
+  try { return safe(JSON.stringify(value ?? null)) } catch { return '—' }
 }
 
 function list(value) {

@@ -3,6 +3,8 @@
  * finite operations supported by real metadata. Missing fields become UNVERIFIABLE rather than a
  * guessed match, and hard constraints are checked again before a track may reach playback.
  */
+import { matchesMusicTarget } from './music-search-ranking.mjs'
+
 export function executeMusicQuery({ candidates, query, sourcesSearched, completeness }) {
   const plan = planMusicQuery(query)
   const excluded = new Set(query.exclusions?.uris ?? [])
@@ -25,8 +27,17 @@ export function executeMusicQuery({ candidates, query, sourcesSearched, complete
     working = next
   }
 
+  // entity 是硬约束：上游召回/排序漏过滤时在这里复核，不符合直接排除，
+  // 无符合候选如实 UNSATISFIED，不擅自放宽报 SATISFIED。
+  const entityLabels = query.entity
+    ? Object.entries(query.entity).filter(([, value]) => value).map(([field, value]) => `${field}=${value}`)
+    : []
+  if (entityLabels.length) {
+    working = working.filter((track) => matchesMusicTarget(track, query.entity))
+    if (working.length) evidence.matchedConditions.push(...entityLabels)
+    else evidence.unmetConditions.push(...entityLabels)
+  }
   working = stableSort(working, query.sort ?? []).slice(0, query.limit)
-  if (query.entity) evidence.matchedConditions.push(...Object.entries(query.entity).filter(([, value]) => value).map(([field, value]) => `${field}=${value}`))
   const hasUnverified = evidence.unverifiedConditions.length > 0
   const satisfaction = working.length
     ? hasUnverified || completeness !== 'COMPLETE' && plan.requiresCompleteCoverage ? 'PARTIALLY_SATISFIED' : 'SATISFIED'

@@ -270,7 +270,9 @@ export function MoriPresence() {
         : <PlayerCard playback={playback} spotifyConnected={spotifyConnected} messages={messages} memories={memories} chatStream={chatStream} settingsOpen={settingsOpen} onOpenSettings={() => setSettingsOpen(true)} onCloseSettings={() => setSettingsOpen(false)} onCollapse={collapsePanel} onToggle={togglePlayback} onCommand={command} onSeek={seekPlayback} onSetPlaybackMode={setPlaybackMode} onSend={send} onSaveMemory={saveMemory} onGetPlaylists={getPlaylists} onHasLibraryCache={hasLibraryCache} onRefreshLibrary={refreshLibrary} onGetPlaylistTracks={getPlaylistTracks} onPlayUri={playUri} onGetMusicPreference={getMusicPreference} onAnalyzeMusicPreference={analyzeMusicPreference}
         onGetPendingMemories={async () => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_GET_PENDING_MEMORIES' })).memories}
         onConfirmMemory={async (id) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_CONFIRM_MEMORY', id })).memories}
-        onDeleteMemory={async (id) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_DELETE_MEMORY', id })).memories} />}
+        onDeleteMemory={async (id) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_DELETE_MEMORY', id })).memories}
+        onRejectMemory={async (id) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_REJECT_MEMORY', id })).memories}
+        onUpdateMemory={async (id, content) => (await sendRuntimeRequest<{ memories: PendingMemory[] }>({ type: 'MORI_UPDATE_MEMORY', id, content })).memories} />}
     </div>}
   </div>
 }

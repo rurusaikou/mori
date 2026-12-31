@@ -3,7 +3,7 @@
  * 输入：用户文本、当前 PlaybackState，以及 ExtensionStorage 中的历史数据。
  * 输出：更新后的 ConversationMessage 或 MusicMemory 列表，并写入本地存储。
  */
-import { EMPTY_CONVERSATION_STATE, type ConversationMessage, type ConversationState, type MusicMemory, type MusicActionExecution, type MusicSearchTarget, type MusicRecommendationConditions, type MusicQuery, type MusicTask, type MusicMomentInput, type MusicTrack, type PlaybackState } from '@mori/domain'
+import { EMPTY_CONVERSATION_STATE, type ConversationMessage, type ConversationState, type MusicMemory, type MusicActionExecution, type MusicSearchTarget, type MusicRecommendationConditions, type MusicQuery, type MusicTask, type MusicMomentInput, type MusicTrack, type PlaybackState, type RecommendationContext, type SessionConstraints } from '@mori/domain'
 import { extensionStorage } from '../storage/extension-storage'
 import type { PendingAgentActionResult } from '../storage/extension-storage'
 import { syncMoment } from './memory-client'
@@ -76,7 +76,7 @@ export async function sendCompanionMessage(
     reply = execution.outcome === 'SUCCESS' || execution.outcome === 'NO_MATCH'
       ? completedActionResponse(agentResult.action, execution.outcome === 'SUCCESS' ? replyTrack : null, execution)
       : failedActionResponse(agentResult.action, execution)
-    logInfo('conversation', 'agent_action_execution_result', { actionId: agentResult.action.actionId ?? null, agentRunId: agentResult.action.agentRunId ?? null, outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, queryResult: execution.queryResult ?? null, errorCode: execution.errorCode ?? null, failedStage: execution.failedStage ?? null, diagnostics: execution.diagnostics ?? null })
+    logInfo('conversation', 'agent_action_execution_result', { effectiveConstraints: agentResult.action.effectiveConstraints ?? null, actionId: agentResult.action.actionId ?? null, agentRunId: agentResult.action.agentRunId ?? null, outcome: execution.outcome, selectedTrack: execution.selectedTrack, observedPlayback: execution.observedPlayback, queryResult: execution.queryResult ?? null, errorCode: execution.errorCode ?? null, failedStage: execution.failedStage ?? null, diagnostics: execution.diagnostics ?? null })
   }
   const changedMusic = execution?.outcome === 'SUCCESS' && agentResult.action && (agentResult.action.type === 'music_request' || ['NEXT', 'PREVIOUS'].includes(agentResult.action.command))
   const discussionTrack = changedMusic ? replyTrack : agentResult.conversationContext?.targetTrack ?? null
@@ -101,6 +101,9 @@ export async function sendCompanionMessage(
   await extensionStorage.setConversation(next)
   const nextConversationState: ConversationState = {
     ...(agentResult.conversationContext?.conversationState ?? conversationState),
+    sessionConstraints: agentResult.conversationContext?.conversationState && 'sessionConstraints' in agentResult.conversationContext.conversationState
+      ? agentResult.conversationContext.conversationState.sessionConstraints
+      : conversationState.sessionConstraints ?? null,
     lastUserMessage: value,
     lastAssistantMessage: reply,
     ...(moriMessage.musicAction?.type === 'music_request' && moriMessage.musicAction.selectedTrack ? { lastMusicSelection: moriMessage.musicAction } : {}),
@@ -363,13 +366,16 @@ export type MusicRequestAction = {
   task?: MusicTask
   musicQuery?: MusicQuery
   preferredUris?: string[]
+  effectiveConstraints?: SessionConstraints
+  recommendationContext?: RecommendationContext
+  profileVersion?: number | null
   recentUris?: string[]
   agentRunId?: string
   promptVersion?: string
   actionType?: 'MUSIC_SEARCH' | 'MUSIC_RECOMMEND'
-  parameters?: { query: string; excludeUris: string[]; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; task?: MusicTask; musicQuery?: MusicQuery; preferredUris?: string[] }
+  parameters?: { query: string; excludeUris: string[]; target?: MusicSearchTarget; conditions?: MusicRecommendationConditions; task?: MusicTask; musicQuery?: MusicQuery; preferredUris?: string[]; effectiveConstraints?: SessionConstraints; recommendationContext?: RecommendationContext; profileVersion?: number | null }
 }
-type PlaybackControlAction = { contractVersion?: 2; actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; agentRunId?: string; promptVersion?: string; actionType?: 'PLAYBACK_CONTROL'; parameters?: { command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS' } }
+type PlaybackControlAction = { contractVersion?: 2; actionId?: string; expiresAt?: number; executeBefore?: number; type: 'playback_control'; command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; effectiveConstraints?: SessionConstraints; agentRunId?: string; promptVersion?: string; actionType?: 'PLAYBACK_CONTROL'; parameters?: { command: 'PAUSE' | 'RESUME' | 'NEXT' | 'PREVIOUS'; effectiveConstraints?: SessionConstraints } }
 export type AgentClientAction = MusicRequestAction | PlaybackControlAction
 type AgentRunResponse = {
   statusCode?: number
@@ -389,12 +395,15 @@ type AgentStreamProgress = { type: 'delta' | 'reset' | 'tool_start'; text?: stri
 function validateV2Action(action: AgentClientAction) {
   if (action.contractVersion !== 2) return
   if (action.type === 'playback_control') {
-    if (action.actionType !== 'PLAYBACK_CONTROL' || action.parameters?.command !== action.command || Object.keys(action.parameters ?? {}).some((key) => key !== 'command')) throw new Error('播放控制 Action Contract 无效')
+    if (action.actionType !== 'PLAYBACK_CONTROL' || action.parameters?.command !== action.command || Object.keys(action.parameters ?? {}).some((key) => !['command', 'effectiveConstraints'].includes(key)) || JSON.stringify(action.parameters?.effectiveConstraints ?? null) !== JSON.stringify(action.effectiveConstraints ?? null)) throw new Error('播放控制 Action Contract 无效')
     return
   }
   const expected = action.intent === 'SEARCH' ? 'MUSIC_SEARCH' : 'MUSIC_RECOMMEND'
   if (action.actionType !== expected || action.parameters?.query !== action.query || !Array.isArray(action.parameters?.excludeUris)) throw new Error('音乐请求 Action Contract 无效')
-  const allowed = action.intent === 'SEARCH' ? ['query', 'excludeUris', 'target', 'task', 'musicQuery'] : ['query', 'excludeUris', 'conditions', 'task', 'musicQuery', 'preferredUris']
+  const allowed = action.intent === 'SEARCH' ? ['query', 'excludeUris', 'target', 'task', 'musicQuery', 'effectiveConstraints'] : ['query', 'excludeUris', 'conditions', 'task', 'musicQuery', 'preferredUris', 'effectiveConstraints', 'recommendationContext', 'profileVersion']
+  if (JSON.stringify(action.parameters.effectiveConstraints ?? null) !== JSON.stringify(action.effectiveConstraints ?? null)) throw new Error('音乐请求 Action Contract 无效')
+  if (JSON.stringify(action.parameters.recommendationContext ?? null) !== JSON.stringify(action.recommendationContext ?? null)) throw new Error('音乐请求 Action Contract 无效')
+  if ((action.parameters.profileVersion ?? null) !== (action.profileVersion ?? null)) throw new Error('音乐请求 Action Contract 无效')
   if (Object.keys(action.parameters).some((key) => !allowed.includes(key))) throw new Error('音乐请求 Action 参数包含无效字段')
 }
 

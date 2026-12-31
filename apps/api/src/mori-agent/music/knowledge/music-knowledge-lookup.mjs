@@ -4,6 +4,19 @@ import { createTrackInsightRepository } from './insight-repository.mjs'
 import { musicKnowledgeProviderAvailability, supportedKnowledgeAspects } from '../providers/providers.mjs'
 
 const VALID_TYPES = new Set(['artist', 'track', 'album'])
+// Phase 5 Semantic Cache（设计 §6.6）：只缓存客观事实查询
+// （歌曲/专辑/歌手资料 facts、背景 background、最新动态 latest）。
+// interpretation/lyrics 含解读成分，推荐/情绪/生成内容根本不进
+// 本路径；白名单外 aspect 永不读缓存、永不写缓存。
+export const SEMANTIC_CACHE_VERSION = 1
+export const CACHEABLE_KNOWLEDGE_ASPECTS = Object.freeze(['facts', 'background', 'latest'])
+export function semanticCacheEnabled(env = process.env) {
+  const value = String(env?.MORI_SEMANTIC_CACHE ?? '').trim().toLowerCase()
+  return !['off', '0', 'false'].includes(value)
+}
+export function isCacheableKnowledgeQuery(query) {
+  return CACHEABLE_KNOWLEDGE_ASPECTS.includes(query?.aspect)
+}
 // 这些是协议能识别的请求维度，不等于当前 Provider 已支持；真实能力必须读取
 // supportedKnowledgeAspects，未接数据源的维度返回 UNSUPPORTED_ASPECT。
 const KNOWN_ASPECTS = new Set(['facts', 'background', 'lyrics', 'interpretation', 'latest'])
@@ -12,20 +25,28 @@ const KNOWN_ASPECTS = new Set(['facts', 'background', 'lyrics', 'interpretation'
  * 一个确定性的 Knowledge Lookup：Cache First、最多一个主 Provider 和一个补充 Provider，
  * 共用同一 deadline。这里不调用 LLM，避免读取型 Tool 形成第三次模型调用。
  */
-export function createMusicKnowledgeLookup({ providers = {}, prefetch = false, cache = createTrackInsightRepository(), totalBudgetMs = 3_000, providerBudgetMs = 1_800, now = () => Date.now(), logInfo = () => {}, logError = () => {} } = {}) {
+export function createMusicKnowledgeLookup({ providers = {}, prefetch = false, cache = createTrackInsightRepository(), cacheEnabled = semanticCacheEnabled(), totalBudgetMs = 3_000, providerBudgetMs = 1_800, now = () => Date.now(), logInfo = () => {}, logError = () => {} } = {}) {
   const inFlight = new Map()
+  const stats = { hits: 0, misses: 0, bypasses: 0 }
   const lookupMusicKnowledge = async function lookupMusicKnowledge(rawQuery) {
     const query = normalizeKnowledgeQuery(rawQuery)
     const key = knowledgeCacheKey(query)
-    if (!query.refresh) {
+    const cacheable = cacheEnabled && isCacheableKnowledgeQuery(query)
+    if (cacheable && !query.refresh) {
       const cached = cache.getKnowledge?.(key)
       if (cached) {
-        logInfo('music_knowledge', 'cache_hit', summary(cached, true))
+        stats.hits++
+        logInfo('music_knowledge', 'cache_hit', { ...summary(cached, true), aspect: query.aspect, entityType: query.entity.type, cacheVersion: SEMANTIC_CACHE_VERSION, sources: cached.providersChecked ?? [] })
         return { ...cached, cacheHit: true }
       }
+      stats.misses++
+      logInfo('music_knowledge', 'cache_miss', { aspect: query.aspect, entityType: query.entity.type, cacheVersion: SEMANTIC_CACHE_VERSION, reason: 'not_cached_or_expired' })
+    } else {
+      stats.bypasses++
+      logInfo('music_knowledge', 'cache_miss', { aspect: query.aspect, entityType: query.entity.type, cacheVersion: SEMANTIC_CACHE_VERSION, reason: !cacheEnabled ? 'disabled' : query.refresh ? 'refresh' : 'not_cacheable_aspect' })
     }
     if (inFlight.has(key)) return inFlight.get(key)
-    const task = executeLookup(query, { providers, cache, key, totalBudgetMs, providerBudgetMs, now, logInfo, logError })
+    const task = executeLookup(query, { providers, cache, key, cacheable, totalBudgetMs, providerBudgetMs, now, logInfo, logError })
       .finally(() => inFlight.delete(key))
     inFlight.set(key, task)
     return task
@@ -34,7 +55,7 @@ export function createMusicKnowledgeLookup({ providers = {}, prefetch = false, c
   // 就把未授权 Provider 或尚无数据源的 aspect 暴露给模型。
   lookupMusicKnowledge.availability = musicKnowledgeProviderAvailability(providers)
   // 歌曲背景需要 Wikidata 的演唱关系及 Wikipedia 对应页面。两端均可缓存才值得预取。
-  const canPrefetch = prefetch && [providers.wikidata, providers.wikipedia].every(provider =>
+  const canPrefetch = prefetch && cacheEnabled && [providers.wikidata, providers.wikipedia].every(provider =>
     provider?.usage?.llmInputAllowed === true && provider.usage.cacheAllowed === true)
   function backgroundQuery(track) {
     if (!canPrefetch || !track?.title?.trim() || !track.artist?.trim()) return null
@@ -48,7 +69,9 @@ export function createMusicKnowledgeLookup({ providers = {}, prefetch = false, c
       logError('music_knowledge', 'prefetch_failed', error)
     }
   }
+  lookupMusicKnowledge.cacheStats = () => ({ ...stats, cacheVersion: SEMANTIC_CACHE_VERSION, enabled: cacheEnabled })
   lookupMusicKnowledge.cachedBackground = track => {
+    if (!cacheEnabled) return null
     const query = backgroundQuery(track)
     if (!query) return null
     try { return cache.getKnowledge?.(knowledgeCacheKey(normalizeKnowledgeQuery(query))) ?? null }
@@ -58,7 +81,7 @@ export function createMusicKnowledgeLookup({ providers = {}, prefetch = false, c
 }
 
 async function executeLookup(query, dependencies) {
-  const { providers, cache, key, totalBudgetMs, providerBudgetMs, now, logInfo, logError } = dependencies
+  const { providers, cache, key, cacheable, totalBudgetMs, providerBudgetMs, now, logInfo, logError } = dependencies
   const started = now()
   // Provider 能力只在一个函数中定义，Tool Schema、启动日志与运行时校验必须共享
   // 同一结果，避免文档宣称支持某个 aspect、实际却没有任何数据源。
@@ -85,8 +108,9 @@ async function executeLookup(query, dependencies) {
     }
   }
   const result = normalizeResult(query, fragments, checked, now())
-  const cacheAllowed = checked.every((name) => providers[name]?.usage?.cacheAllowed !== false)
-  if (cacheAllowed) cache.setKnowledge?.(key, result, ttlFor(result))
+  const cacheAllowed = cacheable && checked.every((name) => providers[name]?.usage?.cacheAllowed !== false)
+  // 写入带版本+来源+TTL 元数据；版本升级后旧键自然失效（键含版本）。
+  if (cacheAllowed) cache.setKnowledge?.(key, result, ttlFor(result), { version: SEMANTIC_CACHE_VERSION, sources: checked, aspect: query.aspect })
   logInfo('music_knowledge', 'lookup_completed', { ...summary(result, false), retrievalLatencyMs: now() - started })
   return { ...result, cacheHit: false, retrievalLatencyMs: now() - started }
 }
@@ -116,7 +140,8 @@ export function normalizeKnowledgeQuery(value) {
 }
 
 export function knowledgeCacheKey(query) {
-  const identity = [query.entity.type, query.entity.artist, query.entity.name, query.entity.version, query.aspect].map(normalizeText).join(':')
+  // 键 = 缓存版本 + 实体（类型/歌手/名称/版本）+ 查询类型（aspect）。
+  const identity = [`v${SEMANTIC_CACHE_VERSION}`, query.entity.type, query.entity.artist, query.entity.name, query.entity.version, query.aspect].map(normalizeText).join(':')
   return createHash('sha256').update(identity).digest('hex')
 }
 

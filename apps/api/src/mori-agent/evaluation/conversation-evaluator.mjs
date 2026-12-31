@@ -12,9 +12,24 @@ export function evaluateConversationCase(testCase, result) {
   if (testCase.expectedAction !== undefined) evaluateAction(testCase.expectedAction, result?.action ?? null, actionIssues)
   if (testCase.responseMode === 'planned' && result?.action && !result?.meta?.runId) actionIssues.push('planned action is missing run identity')
   if (result?.success) evaluateDecisionType(testCase.expectedDecisionType, result, decisionIssues)
+  // Phase 0（M0）记忆标注：只有运行器真的产出 memoryObservation 才计分。
+  // 标注先行、观测未接时不扣分，避免把“还没测”误报成“测了没过”。
+  const memoryObservation = result?.memoryObservation ?? null
+  const memory = testCase.expectedMemory && memoryObservation
+    ? evaluateMemoryExpectation(testCase.expectedMemory, memoryObservation) : null
+  if (memory) issues.push(...memory.issues)
   issues.push(...actionIssues, ...decisionIssues)
+  // misaction 指“做了不该做的动作”：不该有动作却有，或有动作但类型/参数不对。
+  // 该有动作却没有是漏动作（inaction），不混进 misaction 单列。
+  const misaction = Boolean(result?.action) && testCase.expectedAction !== undefined
+    && (testCase.expectedAction === null || actionIssues.length > 0)
   return {
-    id: testCase.id, category: testCase.category, severity: testCase.severity,
+    id: testCase.id, baseId: testCase.baseId ?? testCase.id, category: testCase.category, severity: testCase.severity,
+    misaction,
+    expectedMemory: testCase.expectedMemory ?? null,
+    memoryAnnotated: Boolean(testCase.expectedMemory),
+    memoryEvaluated: Boolean(memory),
+    memoryPassed: memory ? memory.passed : null,
     expectedDecisionType: testCase.expectedDecisionType ?? null,
     decisionEvaluated: Boolean(testCase.expectedDecisionType),
     decisionPassed: testCase.expectedDecisionType ? Boolean(result?.success) && decisionIssues.length === 0 : null,
@@ -42,8 +57,21 @@ export function summarizeEvaluationRun(results, variant = 'baseline') {
     const items = completed.filter((result) => result.category === category)
     return [category, { total: items.length, passed: items.filter((result) => result.passed).length }]
   }))
+  const failures = completed.filter((result) => !result.passed).map((result) => ({
+    id: result.id, baseId: result.baseId ?? result.id, category: result.category,
+    severity: result.severity ?? null, issues: result.issues ?? [],
+  }))
+  const misactionCases = completed.filter((result) => result.misaction)
+  const memoryCases = completed.filter((result) => result.memoryEvaluated)
   return {
     variant,
+    failures,
+    // misaction 单列：分母为全部用例，ids 保留 repeat 后缀并可经 baseId 还原。
+    misaction: { total: completed.length, count: misactionCases.length, rate: ratio(misactionCases.length, completed.length), ids: misactionCases.map((result) => result.id) },
+    memory: {
+      annotated: completed.filter((result) => result.memoryAnnotated).length,
+      ...metric(memoryCases, (result) => result.memoryPassed),
+    },
     total: completed.length,
     passed: passed.length,
     passRate: ratio(passed.length, completed.length),
@@ -55,6 +83,70 @@ export function summarizeEvaluationRun(results, variant = 'baseline') {
     ttftMs: { p50: percentile(ttfts, 0.5), p95: percentile(ttfts, 0.95), samples: ttfts.length },
     tokenUsage: usage,
     averageModelCalls: completed.length ? Number((completed.reduce((sum, result) => sum + (result.modelCalls ?? 0), 0) / completed.length).toFixed(2)) : null,
+  }
+}
+
+/**
+ * 记忆专项纯函数校验（Phase 0 预埋，M1–M3 复用同一契约）。
+ * expectedMemory 字段均为可选，写了才验：
+ * - gateDecision: 'SKIP' | 'PASS' | 'PASS_MIXED'（M2 入口分类预期）
+ * - candidateCount / maxCandidateCount: 本轮候选记录数
+ * - candidateCategories: 候选 category 必须覆盖的集合
+ * - forbiddenCandidateCategories: 候选 category 不得出现的集合
+ * - candidateStatus: 全部候选应处于的状态（如 candidate 隔离）
+ * - uniqueCandidateCount: 去重后不同候选 id 数（M3）
+ * - evidenceCount: 全部候选证据条数合计（M3 证据合并/幂等）
+ * - deduplicated: 是否至少一条候选被去重合并
+ * - constraintsAfter: Session 约束子集匹配（M1），null 表示该字段应为空
+ * - effectiveConstraints: 实际下发约束子集匹配（M1）
+ * observed 形如 { gateDecision, candidateRecords: [{id,category,status,deduplicated,evidenceMessageIds}],
+ *   constraintsAfter, effectiveConstraints }，与 Phase 0 日志字段同名。
+ */
+export function evaluateMemoryExpectation(expectedMemory, observed = {}) {
+  const issues = []
+  const records = Array.isArray(observed.candidateRecords) ? observed.candidateRecords : []
+  if (expectedMemory.gateDecision !== undefined && observed.gateDecision !== expectedMemory.gateDecision) {
+    issues.push(`memory gateDecision: expected ${expectedMemory.gateDecision}, got ${observed.gateDecision ?? 'null'}`)
+  }
+  if (expectedMemory.candidateCount !== undefined && records.length !== expectedMemory.candidateCount) {
+    issues.push(`memory candidateCount: expected ${expectedMemory.candidateCount}, got ${records.length}`)
+  }
+  if (expectedMemory.maxCandidateCount !== undefined && records.length > expectedMemory.maxCandidateCount) {
+    issues.push(`memory candidateCount: expected at most ${expectedMemory.maxCandidateCount}, got ${records.length}`)
+  }
+  for (const category of expectedMemory.candidateCategories ?? []) {
+    if (!records.some((record) => record.category === category)) issues.push(`memory candidate category is missing: ${category}`)
+  }
+  for (const category of expectedMemory.forbiddenCandidateCategories ?? []) {
+    if (records.some((record) => record.category === category)) issues.push(`memory candidate category is forbidden: ${category}`)
+  }
+  if (expectedMemory.candidateStatus !== undefined) {
+    for (const record of records) {
+      if (record.status !== expectedMemory.candidateStatus) issues.push(`memory candidate status: expected ${expectedMemory.candidateStatus}, got ${record.status ?? 'null'} (${record.id ?? 'unknown'})`)
+    }
+  }
+  if (expectedMemory.uniqueCandidateCount !== undefined) {
+    const unique = new Set(records.map((record) => record.id).filter(Boolean)).size
+    if (unique !== expectedMemory.uniqueCandidateCount) issues.push(`memory uniqueCandidateCount: expected ${expectedMemory.uniqueCandidateCount}, got ${unique}`)
+  }
+  if (expectedMemory.evidenceCount !== undefined) {
+    const evidence = records.reduce((sum, record) => sum + (Array.isArray(record.evidenceMessageIds) ? record.evidenceMessageIds.length : 0), 0)
+    if (evidence !== expectedMemory.evidenceCount) issues.push(`memory evidenceCount: expected ${expectedMemory.evidenceCount}, got ${evidence}`)
+  }
+  if (expectedMemory.deduplicated !== undefined) {
+    const deduplicated = records.some((record) => record.deduplicated === true)
+    if (deduplicated !== expectedMemory.deduplicated) issues.push(`memory deduplicated: expected ${expectedMemory.deduplicated}, got ${deduplicated}`)
+  }
+  matchConstraintSubset('constraintsAfter', expectedMemory.constraintsAfter, observed.constraintsAfter, issues)
+  matchConstraintSubset('effectiveConstraints', expectedMemory.effectiveConstraints, observed.effectiveConstraints, issues)
+  return { passed: issues.length === 0, issues }
+}
+
+function matchConstraintSubset(label, expected, actual, issues) {
+  if (expected === undefined) return
+  for (const [key, value] of Object.entries(expected)) {
+    const actualValue = actual?.[key] ?? null
+    if (actualValue !== value) issues.push(`memory ${label}.${key}: expected ${value ?? 'null'}, got ${actualValue ?? 'null'}`)
   }
 }
 

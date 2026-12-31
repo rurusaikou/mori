@@ -3,6 +3,7 @@ import { musicQueryFromLegacy, normalizeTarget, normalizeConditions, normalizeMu
  * Unified 的动作策略只校验执行边界。Tool Call 的语义正确性由 Unified Agent 和
  * 真实模型评测负责；当前原文由服务端绑定；兼容旧调用的显式引句仍校验，不等于独立的语义授权证明。
  */
+import { effectiveConstraints, normalizeSessionConstraints, sessionConstraintsEnabled } from '../state/session-constraints.mjs'
 const MUSIC_TOOLS = new Set(['search_music', 'recommend_music', 'playback_control'])
 const COMMANDS = new Set(['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'])
 
@@ -73,7 +74,14 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
     return reject('Spotify 当前没有可用的播放授权', 'PLAYBACK_UNAVAILABLE')
   }
   if (call.name === 'playback_control') {
-    return { status: 'AUTHORIZED', source, evidence: quote, parameters: { command: args.command } }
+    // 换一首保持 NEXT 队列切歌语义；effectiveConstraints 只透传本轮生效约束
+    // （持续约束优先，无约束时靠 last_music_request 承接，不升级排他）。
+    const effective = sessionConstraintsEnabled()
+      ? effectiveConstraints(state.conversationState?.sessionConstraints,
+          ['NEXT', 'PREVIOUS'].includes(args.command) ? state.conversationState?.activeMusicRequest : null)
+      : null
+    return { status: 'AUTHORIZED', source, evidence: quote,
+      parameters: { command: args.command, ...(effective ? { effectiveConstraints: effective } : {}) } }
   }
   let target, conditions, task, musicQuery
   const signals = call.name === 'recommend_music' ? recommendationSignals(state) : { excluded: [], preferred: [] }
@@ -105,9 +113,10 @@ export function validateMusicActionPolicy(call, state, { musicSearchMode = 'libr
     // Runtime-owned feedback and current-track exclusions cannot be removed by model arguments.
     musicQuery = { ...musicQuery, exclusions: { uris: [...new Set([...musicQuery.exclusions.uris, ...exclusions])] } }
   } catch (error) { return reject(error.message) }
+  const applied = applySessionConstraints({ musicQuery, target, conditions }, state, args)
   return {
     status: 'AUTHORIZED', source, evidence: quote,
-    parameters: { query, excludeUris: musicQuery.exclusions.uris, ...(target ? { target } : {}), ...(conditions ? { conditions } : {}), ...(task ? { task } : {}), musicQuery, ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}) },
+    parameters: { query, excludeUris: applied.musicQuery.exclusions.uris, ...(applied.target ? { target: applied.target } : {}), ...(applied.conditions ? { conditions: applied.conditions } : {}), ...(task ? { task } : {}), musicQuery: applied.musicQuery, ...(signals.preferred.length ? { preferredUris: signals.preferred } : {}), ...(applied.effectiveConstraints ? { effectiveConstraints: applied.effectiveConstraints } : {}) },
   }
 }
 
@@ -118,4 +127,33 @@ export function rejectedMusicActionResponse(code) {
   if (code === 'ACTION_NEGATED') return '好的，不会执行你刚才禁止的音乐操作。'
   if (code === 'MISSING_QUERY') return '你想找哪首歌或哪位歌手？'
   return '这次没有发出音乐操作。你可以告诉我现在想怎么听。'
+}
+
+/**
+ * 硬约束并入 musicQuery.entity 下发（Extension 现有 target 过滤即生效，
+ * executeMusicQuery 再复核）；effectiveConstraints 只作透传与日志，
+ * mood 不承诺精确过滤。当前明确指定歌曲/歌手是单次覆盖，不改 session，
+ * 也不被持续约束改写；continueSelection 承接旧范围时持续约束优先。
+ */
+function applySessionConstraints({ musicQuery, target, conditions }, state, args) {
+  if (!sessionConstraintsEnabled()) return { musicQuery, target, conditions, effectiveConstraints: null }
+  const constraints = normalizeSessionConstraints(state.conversationState?.sessionConstraints)
+  const entity = musicQuery.entity
+  const specifiedTitle = entity?.title ?? conditions?.target?.title ?? target?.title ?? null
+  const mayMerge = constraints.artist && !specifiedTitle
+    && (!entity?.artist || (args.continueSelection && entity.artist !== constraints.artist))
+  if (mayMerge) {
+    const mergedEntity = { title: null, artist: constraints.artist, album: entity?.album ?? null, version: entity?.version ?? null }
+    musicQuery = { ...musicQuery, entity: mergedEntity }
+    if (target) target = { ...target, artist: constraints.artist }
+    // recommend 的 conditions 与 musicQuery.entity 保持同一歌手，避免两处口径漂移。
+    if (!target) {
+      conditions = { target: { title: null, artist: constraints.artist, album: conditions?.target?.album ?? null, version: conditions?.target?.version ?? null }, features: conditions?.features ?? null }
+    }
+  }
+  const appliedArtist = musicQuery.entity?.artist ?? null
+  const effective = appliedArtist || constraints.mood
+    ? { artist: appliedArtist, exclusiveArtist: Boolean(appliedArtist && appliedArtist === constraints.artist && constraints.exclusiveArtist), mood: constraints.mood }
+    : null
+  return { musicQuery, target, conditions, effectiveConstraints: effective }
 }

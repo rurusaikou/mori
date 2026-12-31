@@ -21,12 +21,14 @@ import {
   safePlaybackFallback,
 } from '../../response/validation/response-quality.mjs'
 import { buildMoriContext } from '../context/context-builder.mjs'
+import { deriveContextRequirement } from '../context/context-requirement.mjs'
 import { loadMoriPersona } from '../../persona/persona-loader.mjs'
 import { explicitlyForbidsMusicAction, isMusicSideEffectTool, validateMusicActionPolicy, rejectedMusicActionResponse } from '../policy/action-policy.mjs'
 import { normalizeConditions, recordFeedback } from '../../music/catalog/music-request.mjs'
 import { createAgentState } from '../state/state.mjs'
 import { clientAction, completeRun, createRuntimeTools, prepareRelevantMemory, safeToolResponse, validateRuntimeOptions } from './runtime-support.mjs'
-import { explicitSearchQuery, routeByRules } from './router-rules.mjs'
+import { detectSessionScopeSignal, explicitSearchQuery, routeByRules } from './router-rules.mjs'
+import { constraintReducer, normalizeSessionConstraints, sessionConstraintsEnabled } from '../state/session-constraints.mjs'
 
 const value = () => Annotation()
 const UnifiedState = Annotation.Root({
@@ -151,6 +153,21 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
     })
   }
 
+  // M1：约束在请求轮更新（不等待播放确认，失败不回滚意图）；每轮只应用一次，
+  // router 直达与 context 两条路径互斥。关开关恢复原链路（不改状态不打日志）。
+  function applySessionScope(agentState) {
+    if (!sessionConstraintsEnabled()) return agentState
+    const constraintsBefore = normalizeSessionConstraints(agentState.conversationState.sessionConstraints)
+    const signal = detectSessionScopeSignal(agentState.userMessage)
+    const constraintsAfter = constraintReducer(constraintsBefore, signal)
+    capabilityStage(logRun, 'agent_session_constraints', {
+      constraintsBefore, constraintsAfter,
+      constraintSource: signal?.source ?? 'none',
+      lastMusicRequest: agentState.conversationState.activeMusicRequest ?? null,
+    })
+    return { ...agentState, conversationState: { ...agentState.conversationState, sessionConstraints: constraintsAfter } }
+  }
+
   function logDecision(response, agentState, source) {
     const view = describeUnifiedDecision(response, agentState)
     capabilityStage(logRun, 'agent_flow_intent', view.intent)
@@ -169,21 +186,43 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
     async router(state) {
       const routed = routeByRules(state.input)
       // Mock 搜索生成的是候选数据，需要正常的上下文和收尾模型，不能下发播放计划。
-      if (!routed || (routed.kind === 'explicit_search' && musicSearchMode === 'mock')) return { routerDone: false }
-      const agentState = createAgentState(state.input)
+      if (!routed || (routed.kind === 'explicit_search' && musicSearchMode === 'mock')) {
+        // Phase 0（M0）只观测：每轮不是 direct 就是 miss，日志才能算出规则覆盖率。
+        capabilityStage(logRun, 'agent_router_miss', {
+          matchedRule: routed?.matchedRule ?? null,
+          reason: routed ? 'explicit_search_mock_fallback' : 'no_rule_matched',
+          hasPendingProposal: Boolean(state.input?.conversationState?.pendingProposal),
+          hasCurrentTrack: Boolean(state.input?.currentTrack ?? state.input?.playbackState?.currentTrack),
+          messageLength: String(state.input?.userMessage ?? '').trim().length,
+        })
+        return { routerDone: false }
+      }
+      const agentState = applySessionScope(createAgentState(state.input))
       const { action, kind } = routed
       logRun.model = 'router-rules'
       logRun.modelCalls = 0
       logInput(agentState)
-      capabilityStage(logRun, 'agent_router_direct', { kind, actionType: action?.type ?? 'direct_response' })
+      // Phase 4 Context Requirement：直达路径同样定任务子集——播放
+      // 控制/拒绝提议不检索长期记忆，接受提议按推荐子集取记忆供
+      // recommend 工具消费；指定歌曲直达无 LLM Context 消费者，
+      // 只靠 Session 约束与当前指令（当前指令优先），不白查 DB。
+      const requirement = deriveContextRequirement({
+        matchedRule: routed.matchedRule ?? null, kind,
+        userMessage: agentState.userMessage,
+        sessionConstraints: agentState.conversationState.sessionConstraints,
+        hasCurrentTrack: Boolean(agentState.currentTrack),
+        hasPendingProposal: Boolean(agentState.conversationState.pendingProposal),
+        hasActiveMusicRequest: Boolean(agentState.conversationState.activeMusicRequest),
+      })
+      capabilityStage(logRun, 'agent_router_direct', { kind, matchedRule: routed.matchedRule ?? null, actionType: action?.type ?? 'direct_response', contextRequirement: { task: requirement.task, reason: requirement.reason, sources: requirement.sources } })
       const targetTrack = agentState.conversationFocus ?? agentState.currentTrack
       const context = {
         targetTrack,
         trackResolution: { source: 'ROUTER', confidence: targetTrack ? 1 : 0, resolved: Boolean(targetTrack), referenceType: null },
         playbackState: agentState.playbackState,
         conversationState: { ...agentState.conversationState, pendingProposal: null },
-        relevantMemory: kind === 'proposal_accept' ? await prepareRelevantMemory(agentState, options)
-          : { query: '', matches: [], source: 'ROUTER' },
+        relevantMemory: kind === 'proposal_accept' ? await prepareRelevantMemory(agentState, { ...options, requirement })
+          : { query: '', matches: [], source: 'ROUTER', requirement: { task: requirement.task, reason: requirement.reason, matchedRule: requirement.matchedRule, sources: requirement.sources, limits: requirement.limits }, skippedSources: Object.entries(requirement.sources).filter(([, on]) => !on).map(([name]) => name) },
       }
       // 保留输入中的提议供 Policy 校验。输出立即消费这次确认机会，后续回合不可重放。
       // 快捷路径仅跳过模型，和正常决策共用 tool 节点、Action ID、拒绝处理及结果日志。
@@ -205,16 +244,28 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
       return {
         routerDone: true, agentState, firstResponse, context, messages: [],
         finalResponse: routed.finalResponse ?? null, model: logRun.model, tokenUsage: null,
-        trace: [traceStep(state, 'ROUTER_DIRECT', { kind })],
+        trace: [traceStep(state, 'ROUTER_DIRECT', { kind, matchedRule: routed.matchedRule ?? null })],
       }
     },
 
     async context(state) {
       const contextStartedAt = Date.now()
-      const agentState = createAgentState(state.input)
+      const agentState = applySessionScope(createAgentState(state.input))
+      // Phase 4：Requirement 由 router matchedRule（mock 显式搜索
+      // 回落时仍有规则命中）+ Session State 确定性决定检索子集。
+      const routed = routeByRules(state.input)
+      const requirement = deriveContextRequirement({
+        matchedRule: routed?.matchedRule ?? null, kind: routed?.kind ?? null,
+        userMessage: agentState.userMessage,
+        sessionConstraints: agentState.conversationState.sessionConstraints,
+        hasCurrentTrack: Boolean(agentState.currentTrack),
+        hasPendingProposal: Boolean(agentState.conversationState.pendingProposal),
+        hasActiveMusicRequest: Boolean(agentState.conversationState.activeMusicRequest),
+        hasLastSelection: Boolean(agentState.conversationState.lastMusicSelection),
+      })
       const sourceTimings = {}
       const [relevantMemory, persona] = await Promise.all([
-        timedSource(() => prepareRelevantMemory(agentState, options), (duration) => { sourceTimings.memoryMs = duration }),
+        timedSource(() => prepareRelevantMemory(agentState, { ...options, requirement }), (duration) => { sourceTimings.memoryMs = duration }),
         timedSource(() => options.persona ? Promise.resolve(options.persona) : loadMoriPersona(), (duration) => { sourceTimings.personaMs = duration }),
       ])
       const targetTrack = agentState.conversationFocus ?? agentState.currentTrack
@@ -254,7 +305,7 @@ function createUnifiedNodes({ agentLlm, options, logRun, onStreamEvent, signal, 
         conversationState: { ...agentState.conversationState,
           musicKnowledge: mergeKnowledgeContext(agentState.conversationState.musicKnowledge, material) },
       } : agentState
-      const built = buildMoriContext({ persona, state: contextState, relevantMemory, summary, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement })
+      const built = buildMoriContext({ persona, state: contextState, relevantMemory, summary, knowledgeAvailability: options.musicKnowledgeLookup?.availability, timePlacement: options.timePlacement, requirement })
       const effectiveToolPrompt = musicToolSchemaMode === 'flat' ? UNIFIED_TOOL_PROMPT.replace(/- 指定唯一歌曲[^\n]*\n- 用户委托 Mori 选歌[^\n]*/u, '- 用户要求播放指定歌曲或委托选歌：play_music。').replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, '【音乐操作参数】\nplay_music 只填写用户明确指定的条件；接受待确认提议用 acceptProposal，延续范围用 continueSelection，换歌用 excludeCurrentTrack。用户分享消息（如“某歌手出新歌了”）不是播放授权，先自然承接或提议，不要直接播放。title 只能填用户或 Context 中出现过的歌名，绝不凭印象编造；用户说新歌/最新但没给歌名时用 artist + latest，不填 title。否定和不爱听是反馈，先承接并询问方向，不要立刻随机放一首具体的歌。\n\n') : musicToolSchemaMode === 'compact'
         ? UNIFIED_TOOL_PROMPT.replace(/【音乐操作参数】[\s\S]*?(?=【信息与证据】)/u, `【音乐操作参数】
 search_music 只提交 musicQuery；recommend_music 另提交 continueSelection、authorizationSource。entity 填用户指定的歌手、歌曲、专辑或版本；scope 填目录范围；filters 填硬条件；preferences 填软偏好；sort 填排序；exclusions 填明确排除的 URI；limit 通常为 1。未指定的条件使用空值或空数组，不猜测。换歌时排除当前歌曲 URI（${agentState.playbackState.currentTrack?.uri ?? agentState.currentTrack?.uri ?? '无'}）。接受有效提议使用 ACCEPTED_PROPOSAL，否则 CURRENT_TURN。延续上次范围才使用 continueSelection=true。\n\n`)
@@ -275,14 +326,16 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
           conversationState: { status: 'COLLECTED', durationMs: 0, ...(traceEnabled ? { rawContent: agentState.conversationState } : {}) },
           memory: { status: relevantMemory.source.endsWith('_UNAVAILABLE') ? 'PROVIDER_UNAVAILABLE'
             : relevantMemory.matches.length || relevantMemory.tasteProfile?.length || relevantMemory.associations?.length ? 'COLLECTED' : 'NO_RESULT',
-            source: relevantMemory.source, durationMs: sourceTimings.memoryMs, matchCount: relevantMemory.matches.length,
-            tasteProfileCount: relevantMemory.tasteProfile?.length ?? 0, associationCount: relevantMemory.associations?.length ?? 0,
+            source: relevantMemory.source, durationMs: sourceTimings.memoryMs, matchCount: relevantMemory.matches.length, recallDecisions: relevantMemory.recallDecisions ?? [],
+            tasteProfileCount: relevantMemory.tasteProfile?.length ?? 0, associationCount: relevantMemory.associations?.length ?? 0, latestRecommendationId: relevantMemory.latestRecommendation?.recommendationId ?? null, conversationCount: relevantMemory.conversations?.length ?? 0, conversationDecisions: relevantMemory.conversationDecisions ?? [],
+            contextRequirement: relevantMemory.requirement ?? null, skippedSources: relevantMemory.skippedSources ?? [], sceneSignal: relevantMemory.sceneSignal ?? null, summaryId: relevantMemory.summary?.id ?? null,
             ...(traceEnabled ? { rawContent: relevantMemory } : {}) },
           musicKnowledge: { status: options.musicKnowledgeLookup?.availability?.available === false ? 'PROVIDER_UNAVAILABLE' : (agentState.conversationState.musicKnowledge?.length ?? 0) ? 'CACHED_CONTEXT_COLLECTED' : 'NOT_RETRIEVED', durationMs: 0, cachedCount: agentState.conversationState.musicKnowledge?.length ?? 0, providerAvailability: options.musicKnowledgeLookup?.availability ?? null },
         },
         collectionMs: contextPreparationMs,
       })
       capabilityObservation(logRun, 'DEBUG', 'agent_context_selection_completed', {
+        contextRequirement: built.observability.requirement, trimLog: built.observability.trimLog, summary: built.observability.summary,
         history: built.observability.history, latestMessage: built.observability.latestMessage,
         operations: { summarized: false, deduplicated: false, retractedAssistantFactsFiltered: agentState.conversationState.retractedFacts?.length > 0, budgetClippingApplied: built.observability.promptModules.some((module) => module.truncated) },
         ...(traceEnabled ? { selectedMessages: built.messages.slice(1) } : {}),
@@ -295,6 +348,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
         ...(traceEnabled ? { completeMessages: messages } : {}),
       })
       capabilityObservation(logRun, 'DEBUG', 'agent_context_budget_summary', {
+        contextRequirement: built.observability.requirement, sections: built.observability.sections, trimLog: built.observability.trimLog,
         modules: assembledModules.map((module) => ({ name: module.name, chars: module.injectedChars, estimatedTokens: estimateTokens(module.injectedChars), injected: module.injectedChars > 0, truncated: module.truncated })),
         history: built.observability.history, actual: built.budget,
         totalPromptChars: promptChars(messages), toolSchemaChars: JSON.stringify(toolDefinitions).length,
@@ -303,7 +357,7 @@ search_music 只提交 musicQuery；recommend_music 另提交 continueSelection�
       capabilityStage(logRun, 'agent_unified_context_ready', {
         messageCount: messages.length, activeTopic: agentState.conversationState.activeTopic,
         currentTrack: agentState.currentTrack, previousTrack: agentState.playbackState.previousTrack,
-        relevantMemoryCount: relevantMemory.matches.length, tools: toolDefinitions.map((tool) => tool.name),
+        relevantMemoryCount: relevantMemory.matches.length, recallDecisions: relevantMemory.recallDecisions ?? [], conversationCount: relevantMemory.conversations?.length ?? 0, conversationDecisions: relevantMemory.conversationDecisions ?? [], contextRequirement: built.observability.requirement, skippedSources: relevantMemory.skippedSources ?? [], sceneSignal: relevantMemory.sceneSignal ?? null, trimLog: built.observability.trimLog, summary: built.observability.summary, tools: toolDefinitions.map((tool) => tool.name),
         contextBudget: built.budget,
         contextPreparationMs,
       })

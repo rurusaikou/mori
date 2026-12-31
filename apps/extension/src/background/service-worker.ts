@@ -5,7 +5,7 @@
  */
 import { getCompanionData, saveMusicMemory, sendCompanionMessage } from '../companion/companion-service'
 import type { ConversationMessage } from '@mori/domain'
-import { confirmPendingMemory, deletePendingMemory, listPendingMemories, syncListeningTransition } from '../companion/memory-client'
+import { confirmPendingMemory, deletePendingMemory, listPendingMemories, rejectPendingMemory, syncListeningTransition, updatePendingMemory } from '../companion/memory-client'
 import type { RuntimeRequest, RuntimeResponse, TabMessage } from '../shared/messages'
 import { broadcastTabMessage } from '../shared/tab-messaging'
 import { extensionStorage } from '../storage/extension-storage'
@@ -17,10 +17,12 @@ import { createMusicCandidateService, actionFailure } from '../music/catalog/mus
 import { createAgentActionExecutor } from '../music/playback/agent-action-executor.mjs'
 
 const music = new MusicController()
-const executeAgentAction = createAgentActionExecutor({ music, findMusicCandidates: createMusicCandidateService(music), actionFailure, logInfo, logError, onSelected: () => { pendingListeningSource = 'agent_selected' } })
+const executeAgentAction = createAgentActionExecutor({ music, findMusicCandidates: createMusicCandidateService(music), actionFailure, logInfo, logError, onSelected: (request: { actionId?: string }) => { pendingListeningSource = 'agent_selected'; pendingRecommendationId = request?.actionId ?? null } })
 const presence = new PresenceController()
 let lastToolbarClickAt = 0
 let pendingListeningSource: 'user_selected' | 'agent_selected' | 'autoplay' | 'unknown' = 'unknown'
+// Phase 2：与 pendingListeningSource 同生命周期，关联 listening 事件与推荐决策。
+let pendingRecommendationId: string | null = null
 let chatQueue: Promise<ConversationMessage[]> = Promise.resolve([])
 // Content scripts normally share chrome.storage access with extension pages. Restricting both
 // stores makes OAuth tokens, conversations and memories inaccessible from the host-page context.
@@ -110,6 +112,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
         // Device/DRM initialization can take several seconds. Acknowledge the click now and
         // publish the eventual playback state or specific error through MusicController.
         pendingListeningSource = 'user_selected'
+        pendingRecommendationId = null
         void music.playUri(message.track.uri, message.contextUri, message.track, message.navigationQueue).catch((error) => logError('playback', 'uri_play_failed', error, { uri: message.track.uri, title: message.track.title, artist: message.track.artist }))
         return { accepted: true }
       case 'MORI_GET_COMPANION_DATA':
@@ -163,6 +166,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
       case 'MORI_DELETE_MEMORY':
         await deletePendingMemory(message.id)
         return { memories: await listPendingMemories() }
+      case 'MORI_REJECT_MEMORY':
+        await rejectPendingMemory(message.id)
+        return { memories: await listPendingMemories() }
+      case 'MORI_UPDATE_MEMORY':
+        await updatePendingMemory(message.id, message.content)
+        return { memories: await listPendingMemories() }
       case 'MORI_ANALYZE_MUSIC_PREFERENCE':
         // Sampling and metadata analysis can outlive a content-script message channel. Start the
         // singleton task here and let the UI read progress through short status requests.
@@ -176,10 +185,11 @@ chrome.runtime.onMessage.addListener((message: RuntimeRequest & { target?: strin
           const previous = music.state
           await music.handleHostEvent(message.event)
           const source = pendingListeningSource
-          if (previous.track?.uri !== music.state.track?.uri && music.state.track) pendingListeningSource = 'unknown'
+          const recommendationId = pendingRecommendationId
+          if (previous.track?.uri !== music.state.track?.uri && music.state.track) { pendingListeningSource = 'unknown'; pendingRecommendationId = null }
           // 听歌事实同步是可选后台能力。memory-client 自行吸收数据库未配置和 API 离线，
           // 不能让一次正常播放在 Chrome 扩展错误页生成多条重复错误。
-          void syncListeningTransition(previous, music.state, source)
+          void syncListeningTransition(previous, music.state, source, recommendationId)
         }
         return { accepted: true }
       default:

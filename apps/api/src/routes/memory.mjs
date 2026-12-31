@@ -24,6 +24,12 @@ export function createMemoryRoutes({ repository, userId }) {
         json(request, response, 200, { memories: await repository.list({ userId, limit: 100 }) })
         return true
       }
+      const recommendationMatch = request.method === 'GET' && request.url?.match(/^\/memory\/recommendations\/latest(?:\?trackUri=(.+))?$/u)
+      if (recommendationMatch) {
+        const trackUri = recommendationMatch[1] ? decodeURIComponent(recommendationMatch[1]) : null
+        json(request, response, 200, { recommendation: await repository.getLatestRecommendationEvent({ userId, trackUri }) })
+        return true
+      }
       if (request.method === 'GET' && request.url === '/memory/taste-profile') {
         json(request, response, 200, { profile: await repository.listTasteProfile({ userId }) })
         return true
@@ -51,29 +57,29 @@ export function createMemoryRoutes({ repository, userId }) {
         json(request, response, confirmed ? 200 : 404, { confirmed: Boolean(confirmed), memory: confirmed })
         return true
       }
+      const rejectMatch = request.method === 'POST' && request.url?.match(/^\/memory\/memories\/([0-9a-f-]+)\/reject$/i)
+      if (rejectMatch) {
+        const rejected = await repository.rejectMemory({ userId, id: rejectMatch[1] })
+        json(request, response, rejected ? 200 : 404, { rejected: Boolean(rejected), memory: rejected })
+        return true
+      }
       const body = await readRequestJson(request)
+      const updateMatch = request.method === 'PATCH' && request.url?.match(/^\/memory\/memories\/([0-9a-f-]+)$/i)
+      if (updateMatch) {
+        const updated = await repository.updateMemory({ userId, id: updateMatch[1], content: body.content })
+        if (updated?.kind === 'preference' && updated.status === 'confirmed' && typeof repository.refreshTasteProfile === 'function') await repository.refreshTasteProfile({ userId })
+        json(request, response, updated ? 200 : 404, { updated: Boolean(updated), memory: updated })
+        return true
+      }
       if (request.method === 'POST' && request.url === '/memory/moments') {
         const result = await repository.createMoment({ ...body, userId })
         json(request, response, 201, { stored: true, id: result.id })
         return true
       }
-      if (request.method === 'POST' && request.url === '/memory/music-facts') {
-        const result = await repository.upsertMusicFact({ ...body, userId, confirmed: false })
-        // 画像是 Fact 的派生视图；Fact 先成功落库，再同步刷新，避免两套独立写入真值。
-        if (typeof repository.refreshTasteProfile === 'function') await repository.refreshTasteProfile({ userId, updatedAt: body.createdAt })
-        json(request, response, result.deduplicated ? 200 : 201, {
-          stored: true,
-          id: result.id,
-          status: result.status,
-          deduplicated: result.deduplicated,
-        })
-        return true
-      }
-      if (request.method === 'POST' && request.url === '/memory/music-moments') {
-        const result = await repository.createMusicMoment({ ...body, userId, confirmed: false })
-        json(request, response, 201, { stored: true, id: result.id, status: result.status })
-        return true
-      }
+      // /memory/music-facts 与 /memory/music-moments 直写入口已删除（M2）：
+      // 全仓确认无 Extension 调用方（只有旧测试），它们绕过 Ingestion Gate
+      // 与证据校验。长期候选只经 post-turn/consolidation 抽取与显式反馈写入；
+      // 用户主动 Moment 走上方 /memory/moments（设计内直达 confirmed）。
       if (request.method === 'POST' && request.url === '/memory/taste-profile/refresh') {
         const profile = await repository.refreshTasteProfile({ userId, updatedAt: body.updatedAt })
         json(request, response, 200, { profile })

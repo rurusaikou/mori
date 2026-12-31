@@ -45,7 +45,9 @@ export function createAgentActionExecutor({ music, findMusicCandidates, actionFa
       recommendationEvidence = evidence
       selectedTrack = track
       logInfo('conversation', 'agent_music_candidate_selected', { ...identity, candidateCount: available.length, recommendationEvidence, uri: track.uri, title: track.title, artist: track.artist })
-      onSelected()
+      // Phase 2：把 action 身份传给 listening 同步，播放跃迁事件才能
+      // 以 recommendation_id 关联服务端推荐决策记录。
+      onSelected(request)
       // 继续复用可信候选导航队列，首项始终为实际选中的 URI。
       const navigationQueue = [track, ...available.filter((item) => item.uri !== track.uri)].slice(0, 50)
       failedStage = 'PLAYBACK_REQUEST'

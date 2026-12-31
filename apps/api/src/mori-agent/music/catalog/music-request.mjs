@@ -139,5 +139,16 @@ export function recordFeedback(args, state, exchangeId = null) {
 }
 export function normalizeRecommendationEvidence(value) {
   if (!object(value) || !['LIBRARY_RANKING','CATALOG_RANKING'].includes(value.method) || !['user_library','spotify_search'].includes(value.source) || !Number.isInteger(value.candidateCount) || value.candidateCount < 1 || !Array.isArray(value.reasons) || !Array.isArray(value.missingFeatures) || !Array.isArray(value.matchedFeatures)) return null
-  return { method: value.method, source: value.source, candidateCount: value.candidateCount, reasons: value.reasons.filter((v) => typeof v === 'string').slice(0,8).map((v) => v.slice(0,200)), missingFeatures: value.missingFeatures.filter((v) => FEATURE_KEYS.includes(v)), matchedFeatures: value.matchedFeatures.filter((v) => v && FEATURE_KEYS.includes(v.feature) && Number.isFinite(v.actual) && Number.isFinite(v.target) && ['REQUEST','USER_PROFILE'].includes(v.source)).slice(0,12).map(({feature,actual,target,source}) => ({feature,actual,target,source})) }
+  const evidence = { method: value.method, source: value.source, candidateCount: value.candidateCount, reasons: value.reasons.filter((v) => typeof v === 'string').slice(0,8).map((v) => v.slice(0,200)), missingFeatures: value.missingFeatures.filter((v) => FEATURE_KEYS.includes(v)), matchedFeatures: value.matchedFeatures.filter((v) => v && FEATURE_KEYS.includes(v.feature) && Number.isFinite(v.actual) && Number.isFinite(v.target) && ['REQUEST','USER_PROFILE'].includes(v.source)).slice(0,12).map(({feature,actual,target,source}) => ({feature,actual,target,source})) }
+  // Phase 2：探索标记/画像版本/评分拆解随决策记录落库，解释时可对账。
+  if (value.exploration === true) evidence.exploration = true
+  if (Number.isInteger(value.profileVersion)) evidence.profileVersion = value.profileVersion
+  if (object(value.scoreBreakdown)) {
+    const breakdown = {}
+    for (const key of ['explicit', 'behavior', 'taste', 'recency', 'diversity']) {
+      if (Number.isFinite(value.scoreBreakdown[key])) breakdown[key] = Math.round(value.scoreBreakdown[key] * 1000) / 1000
+    }
+    if (Object.keys(breakdown).length) evidence.scoreBreakdown = breakdown
+  }
+  return evidence
 }

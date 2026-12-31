@@ -68,3 +68,22 @@ test('formats search and recommendation internals as explicit Music Tool steps',
   assert.match(line, /rankedCount/)
 })
 
+
+test('formats memory candidate observability fields instead of dropping them', () => {
+  const completed = formatLogLine({
+    timestamp: new Date().toISOString(), level: 'info', category: 'memory', event: 'post_turn_processing_completed',
+    exchangeId: 'exchange-1', factCount: 1, momentCount: 0, tasteDimensionCount: 2, gateDecision: 'not_evaluated',
+    candidateRecords: [{ id: 'c1', category: 'preference', status: 'candidate', deduplicated: true, evidenceMessageIds: ['m1'] }],
+  })
+  assert.match(completed, /gateDecision=not_evaluated/)
+  assert.match(completed, /candidateRecords=.*c1.*deduplicated.*true/)
+
+  const upserted = formatLogLine({
+    timestamp: new Date().toISOString(), level: 'info', category: 'memory', event: 'music_fact_upserted',
+    exchangeId: 'exchange-1', memoryId: 'c1', factCategory: 'preference', status: 'candidate',
+    deduplicated: true, sourceMessageId: 'm1', supersedesId: null,
+  })
+  assert.match(upserted, /deduplicated=true/)
+  assert.match(upserted, /exchangeId=exchange-1/)
+  assert.match(upserted, /sourceMessageId=m1/)
+})

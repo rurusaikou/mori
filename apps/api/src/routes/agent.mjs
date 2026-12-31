@@ -11,14 +11,16 @@ import { json, readRequestJson } from '../http.mjs'
 import { capabilityStage } from '../mori-agent/infrastructure/logger.mjs'
 import { classifyActionResult, validateActionResult } from './action-result-contract.mjs'
 import { normalizeMusicAction } from '../mori-agent/agent/state/state.mjs'
+import { sessionConstraintsEnabled } from '../mori-agent/agent/state/session-constraints.mjs'
+import { loadRecommendationContext, recommendationContextEnabled } from '../mori-agent/music/recommendation/recommendation-context.mjs'
 
 const directory = fileURLToPath(new URL('../mori-agent/playground/', import.meta.url))
 const contentTypes = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' }
 
-export function createAgentRoutes({ productAgent, playgroundAgent, memoryRepository, memoryUserId, postTurnMemoryProcessor, threads, musicKnowledgeLookup }, env = process.env) {
+export function createAgentRoutes({ productAgent, playgroundAgent, memoryRepository, memoryUserId, postTurnMemoryProcessor, threads, musicKnowledgeLookup, featureStore = null }, env = process.env) {
   const playgroundEnabled = env.NODE_ENV !== 'production'
   const pendingActionResults = new Map()
-  const memory = { memoryRepository, memoryUserId, postTurnMemoryProcessor, pendingActionResults, threads, musicKnowledgeLookup }
+  const memory = { memoryRepository, memoryUserId, postTurnMemoryProcessor, pendingActionResults, threads, musicKnowledgeLookup, featureStore, env }
   return async function handleAgentRequest(request, response) {
     if (request.method === 'POST' && request.url === '/agent/run') {
       await runAgent(request, response, productAgent, memory)
@@ -86,9 +88,14 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
           input.conversationState = { ...input.conversationState, pendingProposal: null }
         }
       } else if (Array.isArray(input.conversationHistory)) seed = input.conversationHistory
+      // Session 约束以服务端 checkpoint 为准无条件注入：客户端旧状态不能复活
+      // 已清除的约束；checkpoint 还没有该 channel（升级前）时才保留客户端值。
+      if (sessionConstraintsEnabled(memory.env) && snapshot && snapshot.sessionConstraints !== undefined) {
+        input.conversationState = { ...(input.conversationState ?? {}), sessionConstraints: snapshot.sessionConstraints }
+      }
     }
     const requestLogRun = { runId: 'pending', capability: 'conversation_agent', promptVersion: 'unknown', model: 'unknown', requestId, exchangeId }
-    capabilityStage(requestLogRun, 'agent_route_received', { requestId, exchangeId, userMessage: input?.userMessage, currentTrack: input?.currentTrack ?? null })
+    capabilityStage(requestLogRun, 'agent_route_received', { requestId, exchangeId, threadId: threadId ?? null, userMessage: input?.userMessage, currentTrack: input?.currentTrack ?? null })
     if (archive) pendingWrite = memory.memoryRepository.appendConversationMessage(conversationRecord(input, memory.memoryUserId, exchangeId, 'user', 'pending', createdAt))
       .catch(() => capabilityStage(requestLogRun, 'agent_archive_pending_failed', { exchangeId }))
     const abortController = stream ? new AbortController() : null
@@ -123,14 +130,42 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
         throw Object.assign(new Error('这条听歌建议已经处理过了。'), { statusCode: 409 })
       }
     }
+    // Phase 2 Recommendation Context：只给 RECOMMEND 下发结构化上下文
+    // （SEARCH 是用户明确点播，不被偏好/负向过滤改写）。组装失败不
+    // 阻断播放，Extension 无 context 时走原排序。
+    let recommendationProfileVersion = null
+    if (result.success && result.action?.type === 'music_request' && result.action.intent === 'RECOMMEND'
+      && memory.memoryRepository?.available && memory.memoryUserId && recommendationContextEnabled(memory.env)) {
+      try {
+        // 探索 seed 必须等于最终 actionId（决策记录以此关联），
+        // dispatchedAction 生成 id 之前先在此定死。
+        const actionId = result.action.actionId ?? randomUUID()
+        const loaded = await loadRecommendationContext({
+          repository: memory.memoryRepository, userId: memory.memoryUserId,
+          constraints: result.action.effectiveConstraints ?? null,
+          seed: actionId,
+          featureStore: memory.featureStore,
+          // Phase 4 场景派生用用户时区（结构化信号，非文本猜测）。
+          timeZone: typeof input.timeZone === 'string' && input.timeZone ? input.timeZone : 'UTC',
+        })
+        result.action = { ...result.action, actionId, recommendationContext: loaded.context, profileVersion: loaded.profileVersion }
+        recommendationProfileVersion = loaded.profileVersion
+        capabilityStage(correlatedLogRun, 'agent_recommendation_context_attached', { exchangeId, profileVersion: loaded.profileVersion, ...loaded.summary })
+      } catch (error) {
+        capabilityStage(correlatedLogRun, 'agent_recommendation_context_failed', { exchangeId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
     if (result.success && result.action && memory.pendingActionResults) pruneExpiredActionResults(memory.pendingActionResults)
     const actionResultToken = result.success && result.action && memory.pendingActionResults && !abortController?.signal.aborted ? randomUUID() : null
     const action = actionResultToken ? dispatchedAction(result.action) : result.action
     if (actionResultToken) {
-      capabilityStage(correlatedLogRun, 'agent_action_dispatched', { actionId: action.actionId, actionType: action.actionType, policyStatus: action.policyStatus, lifecycle: action.lifecycle, executeBefore: action.executeBefore, resultTokenExpiresAt: action.expiresAt })
+      capabilityStage(correlatedLogRun, 'agent_action_dispatched', { actionId: action.actionId, actionType: action.actionType, policyStatus: action.policyStatus, lifecycle: action.lifecycle, executeBefore: action.executeBefore, resultTokenExpiresAt: action.expiresAt, effectiveConstraints: action.parameters?.effectiveConstraints ?? null, constraintsAfter: result.conversationContext?.conversationState?.sessionConstraints ?? null })
       memory.pendingActionResults.set(actionResultToken, {
         key, createdAt, seed,
         exchangeId,
+        // 约束请求轮更新：action-result 只确认播放，不回滚也不重算约束。
+        sessionConstraints: sessionConstraintsEnabled(memory.env) ? result.conversationContext?.conversationState?.sessionConstraints : undefined,
+        profileVersion: recommendationProfileVersion,
         action,
         lifecycle: 'DISPATCHED',
         issuedAt: Date.now(),
@@ -155,7 +190,8 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
         : null
       const routeLogRun = result.meta?.runId ? correlatedLogRun : null
       if (routeLogRun) capabilityStage(routeLogRun, 'agent_conversation_archived', {
-        exchangeId, userMessageStatus: result.success ? 'completed' : 'failed',
+        exchangeId, userMessageId: completedUserMessage?.id ?? null, assistantMessageId: assistantMessage?.id ?? null,
+        userMessageStatus: result.success ? 'completed' : 'failed',
         assistantMessageStatus: assistantMessage?.status ?? null, awaitsClientActionResult: Boolean(result.success && result.action),
       })
       if (result.success && result.action && actionResultToken) {
@@ -189,7 +225,8 @@ async function runAgent(request, response, agent, memory = {}, { stream = false 
     const payload = { ...result, ...(action ? { action } : {}), exchangeId, ...(actionResultToken ? { actionResultToken } : {}) }
     if (key && result.success && !action && !abortController?.signal.aborted) {
       void memory.threads.save(key, input.userMessage, result.finalResponse, createdAt, seed,
-        input.playbackState, result.conversationContext?.conversationState?.pendingProposal ?? null)
+        input.playbackState, result.conversationContext?.conversationState?.pendingProposal ?? null, null,
+        sessionConstraintsEnabled(memory.env) ? result.conversationContext?.conversationState?.sessionConstraints : undefined)
         .catch(() => capabilityStage(correlatedLogRun, 'agent_history_write_failed', { exchangeId }))
     }
     if (stream) {
@@ -254,7 +291,13 @@ async function storeActionResult(request, response, memory) {
         currentTrack: observedTrack,
         timeZone: input.timeZone,
       }, memory.memoryUserId, input.exchangeId, 'assistant', 'completed', new Date().toISOString()))
-      if (routeLogRun) capabilityStage(routeLogRun, 'agent_action_result_archived', { exchangeId: input.exchangeId, status: input.status, assistantMessageStatus: 'completed' })
+      if (routeLogRun) capabilityStage(routeLogRun, 'agent_action_result_archived', { exchangeId: input.exchangeId, userMessageId: userMessage?.id ?? null, assistantMessageId: assistantMessage?.id ?? null, status: input.status, assistantMessageStatus: 'completed' })
+      // Phase 2 推荐闭环：决策记录与播放行为事件在终态确认后落库。
+      // 失败只记日志不回滚已归档对话（派生数据可由日志对账），重复
+      // action-result 已在 classify 阶段短路，表级唯一约束再兜底。
+      await recordRecommendationOutcome(memory, pending, input).catch((error) => {
+        if (routeLogRun) capabilityStage(routeLogRun, 'agent_recommendation_event_failed', { exchangeId: input.exchangeId, actionId: input.actionId, error: error instanceof Error ? error.message : String(error) })
+      })
       if (input.outcome === 'SUCCESS' && memory.postTurnMemoryProcessor && pending.input && userMessage) {
         // 用户表达对应请求前的歌曲，assistant 归档才关联执行后的歌曲。
         const completedInput = pending.input
@@ -279,7 +322,7 @@ async function storeActionResult(request, response, memory) {
         userVisibleReason: input.finalResponse,
       })
       void memory.threads.save(pending.key, pending.input.userMessage, input.finalResponse.trim(), pending.createdAt,
-        pending.seed, input.observedPlayback, null, musicAction)
+        pending.seed, input.observedPlayback, null, musicAction, pending.sessionConstraints)
         .catch(() => capabilityStage(routeLogRun, 'agent_history_write_failed', { exchangeId: input.exchangeId }))
     }
     pending.resultSignature = disposition.signature
@@ -288,6 +331,66 @@ async function storeActionResult(request, response, memory) {
   } catch (error) {
     if (claimed) claimed.lifecycle = 'DISPATCHED'
     json(request, response, error?.statusCode ?? (claimed ? 503 : 400), { success: false, error: error instanceof Error ? error.message : 'Invalid action result' })
+  }
+}
+
+/**
+ * Phase 2：action-result 终态 -> recommendation_events（系统决策）+
+ * listening_events started（实际发生的播放行为），以 recommendation_id
+ * (= actionId) 关联。来源区分只用现有确定信号：SEARCH 成功是用户明确
+ * 点播（user_search_play），RECOMMEND 成功只是曝光
+ * （recommendation_started，权重 0，完整播放由 Extension 跃迁事件
+ * 以 agent_selected completed 计 +0.5）；playback_control 不产生
+ * 推荐决策，暂停/跳过由 Extension 跃迁事件记录，不在此编造。
+ */
+async function recordRecommendationOutcome(memory, pending, input) {
+  const repository = memory.memoryRepository
+  if (pending.action.type !== 'music_request' || typeof repository.recordRecommendationEvent !== 'function') return
+  const evidence = input.recommendationEvidence ?? null
+  const sessionId = (() => { try { return JSON.parse(pending.key)?.[1] ?? null } catch { return null } })()
+  await repository.recordRecommendationEvent({
+    recommendationId: input.actionId,
+    userId: memory.memoryUserId,
+    actionId: input.actionId,
+    exchangeId: input.exchangeId,
+    sessionId,
+    intent: pending.action.intent === 'SEARCH' ? 'SEARCH' : 'RECOMMEND',
+    query: pending.action.query ?? '',
+    effectiveConstraints: pending.action.parameters?.effectiveConstraints ?? pending.action.effectiveConstraints ?? null,
+    profileVersion: pending.profileVersion ?? null,
+    candidateCount: evidence?.candidateCount ?? input.diagnostics?.candidateCount ?? null,
+    scoringDetails: {
+      evidence,
+      diagnostics: input.diagnostics ?? null,
+      queryResult: input.queryResult ?? null,
+      musicQuery: pending.action.parameters?.musicQuery ?? pending.action.musicQuery ?? null,
+    },
+    selectedTrack: input.selectedTrack ?? null,
+    executionResult: {
+      outcome: input.outcome,
+      errorCode: input.errorCode ?? null,
+      failedStage: input.failedStage ?? null,
+      observedTrackUri: input.observedPlayback?.track?.uri ?? null,
+      isPlaying: input.observedPlayback?.isPlaying ?? null,
+    },
+    occurredAt: new Date(Number.isFinite(input.settledAt) ? input.settledAt : Date.now()).toISOString(),
+  })
+  if (input.outcome === 'SUCCESS' && input.selectedTrack && typeof repository.appendListeningEvent === 'function') {
+    await repository.appendListeningEvent({
+      eventId: randomUUID(),
+      userId: memory.memoryUserId,
+      type: 'started',
+      source: 'agent_selected',
+      behaviorKind: pending.action.intent === 'SEARCH' ? 'user_search_play' : 'recommendation_started',
+      recommendationId: input.actionId,
+      actionId: input.actionId,
+      idempotencyKey: `action:${input.actionId}:started`,
+      track: input.selectedTrack,
+      positionMs: 0,
+      durationMs: 0,
+      timeZone: typeof input.timeZone === 'string' && input.timeZone ? input.timeZone : 'UTC',
+      occurredAt: new Date(Number.isFinite(input.settledAt) ? input.settledAt : Date.now()).toISOString(),
+    })
   }
 }
 
@@ -305,7 +408,7 @@ function pruneExpiredActionResults(values) {
 
 function dispatchedAction(action) {
   const common = { ...action, contractVersion: 2, actionId: action.actionId ?? randomUUID(), policyStatus: 'AUTHORIZED', lifecycle: 'DISPATCHED', executeBefore: Date.now() + 2 * 60 * 1000, expiresAt: Date.now() + 24 * 60 * 60 * 1000 }
-  if (action.type === 'playback_control') return { ...common, actionType: 'PLAYBACK_CONTROL', parameters: { command: action.command } }
-  if (action.intent === 'SEARCH') return { ...common, actionType: 'MUSIC_SEARCH', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.target ? { target: action.target } : {}), ...(action.task ? { task: action.task } : {}), ...(action.musicQuery ? { musicQuery: action.musicQuery } : {}) } }
-  return { ...common, actionType: 'MUSIC_RECOMMEND', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.conditions ? { conditions: action.conditions } : {}), ...(action.task ? { task: action.task } : {}), ...(action.musicQuery ? { musicQuery: action.musicQuery } : {}), ...(action.preferredUris ? { preferredUris: action.preferredUris } : {}) } }
+  if (action.type === 'playback_control') return { ...common, actionType: 'PLAYBACK_CONTROL', parameters: { command: action.command, ...(action.effectiveConstraints ? { effectiveConstraints: action.effectiveConstraints } : {}) } }
+  if (action.intent === 'SEARCH') return { ...common, actionType: 'MUSIC_SEARCH', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.target ? { target: action.target } : {}), ...(action.task ? { task: action.task } : {}), ...(action.musicQuery ? { musicQuery: action.musicQuery } : {}), ...(action.effectiveConstraints ? { effectiveConstraints: action.effectiveConstraints } : {}) } }
+  return { ...common, actionType: 'MUSIC_RECOMMEND', parameters: { query: action.query, excludeUris: action.excludeUris, ...(action.conditions ? { conditions: action.conditions } : {}), ...(action.task ? { task: action.task } : {}), ...(action.musicQuery ? { musicQuery: action.musicQuery } : {}), ...(action.preferredUris ? { preferredUris: action.preferredUris } : {}), ...(action.effectiveConstraints ? { effectiveConstraints: action.effectiveConstraints } : {}), ...(action.recommendationContext ? { recommendationContext: action.recommendationContext, profileVersion: action.profileVersion ?? null } : {}) } }
 }

@@ -6,7 +6,7 @@ export function createPlaybackControlTool() {
     async execute(args) {
       const command = args?.command
       if (!['PAUSE', 'RESUME', 'NEXT', 'PREVIOUS'].includes(command)) throw new Error('playback_control.command 无效')
-      return { status: 'PENDING', operation: 'playback_control', command }
+      return { status: 'PENDING', operation: 'playback_control', command, ...(args.effectiveConstraints ? { effectiveConstraints: args.effectiveConstraints } : {}) }
     },
   }
 }
