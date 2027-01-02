@@ -10,6 +10,7 @@ import { summarizeMemoryStats } from './memory-stats.mjs'
 
 const repository = await createPostgresMemoryRepository({
   connectionString: process.env.MORI_MEMORY_DATABASE_URL?.trim(),
+  initializeSchema: false,
 })
 try {
   if (!repository.available) {
@@ -19,6 +20,12 @@ try {
     const raw = await repository.memoryStats({ userId })
     console.log(JSON.stringify({ type: 'memory_stats', available: true, userId, ...summarizeMemoryStats(raw) }, null, 2))
   }
+} catch (error) {
+  // 旧库缺表与“数量为零”性质不同，不在排障路径自动执行迁移。
+  const missingSchema = ['42P01', '42703'].includes(error?.code)
+  console.error(JSON.stringify({ type: 'memory_stats', available: false,
+    reason: missingSchema ? 'schema_not_ready' : 'query_failed', code: error?.code ?? null }))
+  process.exitCode = 1
 } finally {
   await repository.close?.()
 }

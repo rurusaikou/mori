@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import test from 'node:test'
 import pg from 'pg'
 import { createPostgresMemoryRepository } from '../../../../src/mori-agent/memory/repository/postgres-repository.mjs'
 import { createPostTurnMemoryProcessor } from '../../../../src/mori-agent/memory/lifecycle/post-turn-processor.mjs'
-import { createMemoryJobRunner, postTurnJobHandler } from '../../../../src/mori-agent/memory/lifecycle/memory-jobs.mjs'
+import { createDurablePostTurnProcessor, createMemoryJobRunner, postTurnJobHandler } from '../../../../src/mori-agent/memory/lifecycle/memory-jobs.mjs'
+import { createMemoryCapability } from '../../../../src/mori-agent/memory/extraction/memory.service.mjs'
+import { createCapabilityLlm } from '../../../../src/mori-agent/infrastructure/llm.mjs'
+import { createMoriAgent } from '../../../../src/mori-agent/agent/runtime/index.mjs'
+import { createAgentRoutes } from '../../../../src/routes/agent.mjs'
+import { createMemoryRoutes } from '../../../../src/routes/memory.mjs'
 import { prepareRelevantMemory } from '../../../../src/mori-agent/agent/runtime/runtime-support.mjs'
 import { loadRecommendationContext } from '../../../../src/mori-agent/music/recommendation/recommendation-context.mjs'
 import { createThreadHistory } from '../../../../src/mori-agent/memory/archive/thread-history.mjs'
@@ -163,7 +169,66 @@ test('PostgreSQL 记忆链路', async (t) => {
     assert.equal(snapshot.sessionConstraints.artist, constraints.artist)
     assert.ok(!(await restored.read(JSON.stringify([other, threadId]))))
     assert.ok(!(await restored.read(JSON.stringify([userId, randomUUID()]))))
+    await t.test('HTTP 聊天 → 后台抽取 → 设置页确认 → 空历史新会话模型输入', () => checkRoutes(reopened, restored))
   } finally {
     try { await client.query('ROLLBACK') } finally { await client.end() }
   }
 })
+
+async function checkRoutes(repository, threads) {
+  const userId = randomUUID()
+  const content = '我喜欢徐佳莹'
+  const live = process.env.MORI_TEST_LOCAL_EXTRACTION === '1'
+  if (live) assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(process.env.MORI_LLM_ENDPOINT).hostname))
+  // 默认固定模型输出，只测真实链路。显式开启后只有抽取使用本机模型，
+  // 对话模型仍固定，便于直接核对确认前后实际拼入系统消息的证据。
+  const structured = live ? createCapabilityLlm({ env: { ...process.env, MORI_LLM_SEND_API_KEY: 'false' } })
+    : async () => ({ model: 'fixture', data: { facts: [{
+      category: 'preference', dimension: 'artist', attribute: '徐佳莹', confidence: 0.9, content, evidence: content,
+    }], moments: [] } })
+  const capability = createMemoryCapability(structured)
+  const processor = createPostTurnMemoryProcessor({ repository, userId, extractor: input => capability.execute(input) })
+  const runner = createMemoryJobRunner({ repository, userId, maxAttempts: 1, handlers: { post_turn_extraction: postTurnJobHandler(processor) } })
+  const jobs = createDurablePostTurnProcessor({ processor, runner })
+  let system
+  const options = { memoryRepository: repository, memoryUserId: userId, threads }
+  const productAgent = createMoriAgent(async ({ messages }) => {
+    system = messages[0].content
+    return { content: '嗯。', model: 'fixture', toolCalls: [] }
+  }, { ...options, runtime: 'langgraph', persona: 'Mori', musicSearchMode: 'library' })
+  const done = Promise.withResolvers()
+  const chat = createAgentRoutes({ ...options, productAgent, postTurnMemoryProcessor: {
+    process: payload => jobs.process(payload).then(done.resolve, done.reject),
+  } })
+  const settings = createMemoryRoutes({ repository, userId })
+  const server = createServer(async (req, res) => {
+    if (!await chat(req, res) && !await settings(req, res)) res.writeHead(404).end()
+  })
+  const input = { playbackState: { status: 'none', currentTrack: null, availability: 'ready' }, currentTrack: null, conversationHistory: [] }
+  const ask = async () => {
+    const result = await productAgent.execute({ ...input, userMessage: '徐佳莹' })
+    assert.ok(result.success, result.error)
+    return system
+  }
+  let timer
+  try {
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    const base = 'http://127.0.0.1:' + server.address().port
+    const response = await fetch(base + '/agent/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, threadId: randomUUID(), userMessage: content }) })
+    assert.equal((await response.json()).finalResponse, '嗯。')
+    await Promise.race([done.promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error('post-turn 超时')), live ? 60000 : 3000)
+    })])
+    const { memories } = await (await fetch(base + '/memory/memories')).json()
+    const pending = memories.find(item => item.status === 'candidate' && item.kind === 'preference')
+    assert.ok(pending?.content.includes('徐佳莹'))
+    assert.ok(!(await ask()).includes(pending.content))
+    const confirm = await fetch(base + '/memory/memories/' + pending.id + '/confirm', { method: 'POST' })
+    assert.equal((await confirm.json()).confirmed, true)
+    assert.ok((await ask()).includes(pending.content))
+  } finally {
+    clearTimeout(timer)
+    await new Promise(resolve => server.close(resolve))
+  }
+}

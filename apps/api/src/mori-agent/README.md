@@ -13,6 +13,16 @@
 5. **执行与确认**　Runtime 为动作生成 actionId，HTTP 路由签发 actionResultToken。扩展的[候选服务](../../../extension/src/music/catalog/music-candidate-service.ts) 负责召回和验收。[动作执行器](../../../extension/src/music/playback/agent-action-executor.mjs) 对点歌检查所选 URI 与实际播放状态，对暂停、继续及切歌按对应条件确认。
 6. **完成本轮**　扩展调用 `POST /agent/action-result`。路由按[结果契约](../routes/action-result-contract.mjs) 校验身份、时序与重复回写。已验收的动作结果随实际回复保存到会话历史。恢复后可以追问推荐依据，当前是否在播仍以扩展最新观察为准。
 
+## 记忆从哪里来
+
+1. [聊天路由](../routes/agent.mjs) 用服务端身份和 threadId 恢复会话。提议、播放观察与会话约束随最近交流保存。工作记忆只追加实际回复。音乐动作等客户端回写之后才追加，失败结果也可以解释上一轮发生了什么。
+2. [后台任务](memory/lifecycle/memory-jobs.mjs) 在归档后处理直接回复和成功的动作回写。先看 [入口筛选](memory/lifecycle/ingestion-gate.mjs)，再看 [抽取校验](memory/lifecycle/validation.mjs) 和 [写入](memory/lifecycle/post-turn-processor.mjs)。抽取事实、自动瞬间和长期歌曲反馈先成为候选。用户主动保存的瞬间直接确认。
+3. [设置接口](../routes/memory.mjs) 负责确认、编辑、拒绝与删除。编辑只改正文，不会重新解析歌手、方向或场景。确认后才允许该偏好替换同场景旧记录。删除派生记忆与清空原始会话是两个操作。
+4. [任务所需上下文](agent/context/context-requirement.mjs) 限定本轮查询范围。[准备记忆](agent/runtime/runtime-support.mjs) 并行取数，再由 [Context Gate](memory/retrieval/context-gate.mjs) 控制相关性、场景、冷却及条数。历史原文带角色和日期单独进入上下文。长期摘要只在没有 thread 摘录且还有预算时使用。
+5. [推荐上下文](music/recommendation/recommendation-context.mjs) 汇总确认过的偏好和近期播放行为，仅随 RECOMMEND 下发。用户点播走 SEARCH。推荐决策和实际播放分表记录，后续用歌曲 URI 查最近一次决策。单次跳过只提供行为信号。
+
+数据库回归见 [postgres-chain.integration.mjs](../../test/mori-agent/brain/memory/postgres-chain.integration.mjs)，命令和配置见 [API README](../../README.md#会话与长期记忆)。
+
 ## 如何定位问题
 
 | 现象 | 优先检查 |

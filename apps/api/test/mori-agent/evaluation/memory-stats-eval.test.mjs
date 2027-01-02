@@ -47,8 +47,12 @@ test('repository memoryStats aggregates status/kind/job counts from DB', async (
       return { rows: [{ tombstones: 3, profile_version: 5, conversations: 20, listening_events: 30, recommendation_events: 7 }] }
     },
   }
-  const repository = await createPostgresMemoryRepository({ pool })
+  const repository = await createPostgresMemoryRepository({ pool, initializeSchema: false })
   const raw = await repository.memoryStats({ userId: 'u1' })
+  for (const sql of queries) {
+    assert.match(sql, /^\s*SELECT\s/iu, '统计路径只能读取')
+    assert.doesNotMatch(sql, /\b(?:CREATE|ALTER|DROP|DELETE|UPDATE|INSERT)\b/iu)
+  }
   assert.deepEqual(raw.statusCounts, { candidate: 4, confirmed: 6 })
   assert.equal(raw.profileVersion, 5)
   assert.equal(summarizeMemoryStats(raw).candidateBacklog, 4)

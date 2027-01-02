@@ -135,14 +135,36 @@ MORI_EVAL_RUNTIME=langgraph MORI_EVAL_MUSIC_SCHEMA_MODE=flat pnpm eval:unified
 
 ## 会话与长期记忆
 
-未配置数据库时，带 threadId 的会话由进程内 MemorySaver 保存，重启后失效。长期记忆需要 PostgreSQL 和 pgvector。启用后，服务使用 PostgresSaver 保存已完成的交流，未确认的候选偏好需在设置页确认。
+未配置数据库时，带 `threadId` 的会话由进程内 MemorySaver 保存，重启后失效。长期记忆需要 PostgreSQL、pgvector 和 pg_trgm。API 启动会运行 [schema.sql](src/mori-agent/memory/repository/schema.sql)，并在 `mori_threads` 初始化 PostgresSaver。旧库升级前请先备份。已配置但连接或迁移失败时，服务启动会报错。
 
 ```dotenv
 MORI_MEMORY_DATABASE_URL=postgresql://mori:password@127.0.0.1:5432/mori
 MORI_MEMORY_USER_ID=local-development-user
 ```
 
-`MORI_MEMORY_USER_ID` 只是本地开发身份，不能用于生产多用户隔离。未显式指定用户时，有库环境默认使用 `mori-local-user`。`MORI_EMBEDDING_ENDPOINT` 与 `MORI_EMBEDDING_MODEL` 必须同时配置才能启用向量查询。`MORI_MEMORY_CANDIDATE_TTL_DAYS` 为可选正整数，默认不清理候选。
+`MORI_MEMORY_USER_ID` 是本地开发身份。已连库但未配置身份时用 `mori-local-user`，多用户不能共用这个默认值。启动先看 `memory/chain_status` 中的 `repositoryAvailable`、`threadBackend`、`postTurnExtraction` 和 `embeddingConfigured`。它们只能证明配置接通，抽取成功还要看任务日志。
+
+| 配置 | 默认行为 |
+|---|---|
+| `MORI_EMBEDDING_ENDPOINT`、`MORI_EMBEDDING_MODEL` | 同时配置才启用向量。维度须匹配现有列。没有可比向量时使用关键词 |
+| `MORI_MEMORY_JOBS` | 默认开启。设置 `off` 后改为直接在后台处理，不再提供队列恢复 |
+| `MORI_MEMORY_JOB_BATCH_SIZE`、`MORI_MEMORY_JOB_MAX_WAIT_MS` | 默认 1 条或 60,000 毫秒。长期歌曲反馈触发立即处理 |
+| `MORI_MEMORY_CANDIDATE_TTL_DAYS` | 默认 30 天，正整数可改，`0`、`off`、`false` 关闭。按更新时间归档超期候选，已确认记录不受影响 |
+| `MORI_MEMORY_MAINTENANCE` | 默认开启，启动和每 6 小时调度。单独关闭维护任务时，巩固仍会检查候选有效期 |
+| `MORI_MEMORY_RECALL_MIN_SCORE`、`MORI_MEMORY_PROFILE_MIN_SCORE`、`MORI_MEMORY_CONVERSATION_MIN_SCORE` | 普通记忆、个人信息、原始对话的默认门槛依次为 0.1、0.2、0.3。提及冷却 `MORI_MEMORY_MENTION_COOLDOWN_MS` 默认 1,800,000 毫秒 |
+
+### 验证记忆
+
+从仓库根目录运行。测试只使用合成输入。
+
+| 命令 | 验证范围 |
+|---|---|
+| `npm run eval:memory` | 离线检查入口分类、会话约束和用例标注。9 条去重样本只检查标注 |
+| `npm run test:memory:pg` | 本机数据库与回环 HTTP，模型输出固定。需要安装两个数据库扩展并允许创建临时表和 schema。使用隔离表和随机检查点 schema，最后回滚 |
+| `MORI_TEST_LOCAL_EXTRACTION=1 npm run test:memory:pg` | 上一项加本机真实抽取。仅允许本机模型地址，对话模型仍固定。耗时包含后台处理 |
+| `npm run memory:stats` | 只读统计。返回 `schema_not_ready` 时检查服务是否完成初始化。缺少日志样本的指标为 `null` |
+
+手动复核时，用隔离测试身份说“我喜欢徐佳莹”。等 `memory_job_completed` 后在设置中查看候选，确认后用新会话提到歌手，检查 DEBUG 里的 `recallDecisions`。近期对话、历史原文、画像与偏好分开统计，复述刚说过的话不能证明偏好已确认。详见[代码路径](src/mori-agent/README.md#记忆从哪里来)。
 
 ## 运维与访问边界
 

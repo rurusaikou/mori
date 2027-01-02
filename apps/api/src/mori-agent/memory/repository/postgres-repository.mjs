@@ -15,13 +15,17 @@ import { memoryScene, memoryScope, normalizeSceneName, sceneTag } from '../retri
 
 const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url))
 
-export async function createPostgresMemoryRepository({ connectionString, embeddingProvider = null, logInfo = () => {}, logError = () => {}, pool: injectedPool } = {}) {
+export async function createPostgresMemoryRepository({ connectionString, embeddingProvider = null, logInfo = () => {}, logError = () => {}, pool: injectedPool, initializeSchema = true } = {}) {
   if (!connectionString && !injectedPool) return createUnavailableMemoryRepository('MORI_MEMORY_DATABASE_URL 未配置')
   const dimensions = embeddingProvider?.dimensions ?? 768
   if (!Number.isInteger(dimensions) || dimensions < 1) throw new Error('Memory Embedding 维度无效')
   const pool = injectedPool ?? new pg.Pool({ connectionString, max: 10, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 5_000 })
-  const schema = (await readFile(schemaPath, 'utf8')).replaceAll('__EMBEDDING_DIMENSIONS__', String(dimensions))
-  await pool.query(schema)
+  // 只有 API 初始化负责迁移。统计命令应能诊断旧库，不能用默认向量维度
+  // 建表或在读指标时重建生产约束。
+  if (initializeSchema) {
+    const schema = (await readFile(schemaPath, 'utf8')).replaceAll('__EMBEDDING_DIMENSIONS__', String(dimensions))
+    await pool.query(schema)
+  }
   logInfo('memory', 'repository_ready', { backend: 'postgres_pgvector', embeddingModel: embeddingProvider?.model ?? null, dimensions })
 
   return {
@@ -732,7 +736,9 @@ export async function createPostgresMemoryRepository({ connectionString, embeddi
       const result = await pool.query(`
         SELECT id,kind,content,status,confidence,source,track_uri,track_title,track_artist,mood,tags,created_at,
           0::double precision semantic_score, 0::double precision keyword_score, '[]'::jsonb evidence
-        FROM agent_memories WHERE user_id=$1 AND status NOT IN ('deleted','rejected','archived') ORDER BY updated_at DESC LIMIT $2
+        FROM agent_memories WHERE user_id=$1 AND status IN ('candidate','confirmed')
+        -- 设置页在此分页结果中筛候选。定时重算的画像不能把待确认记录挤出第一页。
+        ORDER BY (status='candidate') DESC, updated_at DESC, id LIMIT $2
       `, [userId, boundedLimit])
       return result.rows.map(memoryRow)
     },

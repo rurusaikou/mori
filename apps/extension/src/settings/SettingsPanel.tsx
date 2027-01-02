@@ -56,7 +56,7 @@ function SettingsRow({ title, description, planned = false, onClick }: { title: 
   return onClick ? <button type="button" className="settings-row settings-row-button" onClick={onClick}>{content}</button> : <div className="settings-row">{content}</div>
 }
 
-// candidate 记忆确认区：Mori 对话中从不主动问，只在这里由用户确认或删除。
+// 候选在此由用户确认、拒绝、编辑或删除。仅保存编辑后的正文不会替用户确认偏好。
 function PendingMemories({ getPendingMemories, confirmMemory, deleteMemory, rejectMemory, updateMemory }: Pick<Props, 'getPendingMemories' | 'confirmMemory' | 'deleteMemory' | 'rejectMemory' | 'updateMemory'>) {
   const [memories, setMemories] = useState<PendingMemory[] | null>(null)
   const [error, setError] = useState('')

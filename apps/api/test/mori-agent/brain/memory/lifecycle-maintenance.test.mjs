@@ -7,7 +7,7 @@ import { createMemoryMaintenance, memoryMaintenanceEnabled } from '../../../../s
 import { createPostgresMemoryRepository } from '../../../../src/mori-agent/memory/repository/postgres-repository.mjs'
 
 // Phase 5：按类型衰减统一、归档流转、画像定期重算、删除传播复核。
-// 真 Postgres 离线跑不了，用记录 SQL 的假 DB 验证语句语义。
+// 此处检查发出的 SQL，实际约束与参数绑定由 postgres-chain.integration.mjs 验证。
 
 test('lifecycle policy: confirmed/moment/association never auto-delete or decay away', () => {
   assert.equal(MEMORY_LIFECYCLE_POLICY.confirmed_preference.autoDelete, false)
@@ -17,9 +17,11 @@ test('lifecycle policy: confirmed/moment/association never auto-delete or decay 
   assert.equal(MEMORY_LIFECYCLE_POLICY.deleted.retainContent, false)
   // 半衰口径：召回 180 天、行为 30 天，到期权重减半。
   assert.equal(decayWeight(180, 180), 0.5)
-  assert.equal(behaviorDecay(Date.now() - 30 * 86_400_000), 0.5)
-  const updated = new Date(Date.now() - 180 * 86_400_000).toISOString()
-  assert.ok(Math.abs(recallDecay(updated) - 0.5) < 0.01)
+  // 构造事件与计算年龄必须使用同一时刻，跨毫秒读钟会改变精确的半衰预期。
+  const now = Date.UTC(2026, 11, 31)
+  assert.equal(behaviorDecay(now - 30 * 86_400_000, now), 0.5)
+  const updated = new Date(now - 180 * 86_400_000).toISOString()
+  assert.equal(recallDecay(updated, now), 0.5)
   // 归档/删除/拒绝/superseded 在任何查询面都不可见。
   for (const status of ['archived', 'deleted', 'rejected', 'superseded']) {
     assert.equal(isQueryableStatus(status), false)
